@@ -8,7 +8,7 @@ description: Manage TODO comments in a codebase with the `tdz` CLI (todoozy). Us
 `tdz` (todoozy) is a CLI that scans a codebase for specially formatted TODO
 comments and treats them as trackable tasks: it assigns IDs, filters, sorts,
 links into git history, and can edit/remove the comments in place. It supports
-18+ languages (Rust, Go, Python, TypeScript, shell, CSS/SCSS/LESS, Terraform,
+25+ languages (Rust, Go, Python, TypeScript, shell, CSS/SCSS/LESS, Terraform,
 YAML, Markdown, Makefile, Dockerfile, Java, Protobuf, …) and respects
 `.gitignore`. The contract is to add todo comments to VCS to create them, and
 delete them to mark them as done.
@@ -21,7 +21,7 @@ The token is `TODO` by default (configurable via `todo_token` in
 `todoozy.json`). General shape:
 
 ```
-TODO [#ID] [(PRIORITY)] TITLE [+tag ...] [@tag ...] [key:value ...]
+TODO [#ID] [(PRIORITY)] TITLE [+tag ...] [key:value ...]
 
 [DESCRIPTION]
 ```
@@ -57,15 +57,15 @@ Examples:
 
 When you write TODO comments: include meaningful `+tags`, use `key:value`
 metadata sparingly, keep the title on the first line, put longer explanation in
-following comment lines. Leave out the `#ID`, do not ivent them yourself — if
+following comment lines. Leave out the `#ID`, do not invent them yourself — if
 the user asks run `tdz todo add` to assign IDs.
 
 ## CLI usage
 
 The `tdz` CLI commands all support --help to explain usage / syntax, etc.
 
-Specifically, see `tdz todo --help` for details of filter / sort syntax and
-options.
+Specifically, see `tdz todo list --help` for full filter / sort syntax and
+options (also referenced from `tdz todo --help`).
 
 ### Notes
 
@@ -73,7 +73,10 @@ options.
 - `tdz todo remove` deletes the comment from the source file permanently — prefer
   asking the user before removing, unless removal was requested.
 - To "complete" a todo, remove it.
-- `tdz lint` exists to check todos comform to the expected format.
+- `tdz lint` exists to check todos conform to the expected format (duplicate
+  IDs, orphan `&` references); `tdz lint --fix` reindexes duplicate IDs.
+- Standalone `.tdz` files are also scanned: a line starting with `# TODO `
+  defines a todo, following lines are its description.
 
 ## Configuration
 

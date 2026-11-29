@@ -10,15 +10,21 @@ CLI for managing todo comment based project management.
 
 ## Features
 
-- **Multi-language support** - Parse TODO comments from 18+ languages including
-  Rust, Go, Python, TypeScript, CSS, SCSS, LESS, Bash, Terraform, and more
-- **Rich TODO metadata** - IDs, priorities (A-Z), dates, projects (`+project`),
-  contexts (`@context`), and custom key:value pairs
+- **Multi-language support** - Parse TODO comments from 25+ languages including
+  Rust, Go, Python, TypeScript, C, C++, C#, Java, Kotlin, Ruby, PHP, Swift,
+  SQL, HTML, CSS, SCSS, LESS, Bash, Terraform, and more
+- **Rich TODO metadata** - IDs, references, priorities (A-Z), tags
+  (`+project`), and custom `key:value` pairs
+- **Standalone todo files** - Dedicated `.tdz` files for TODOs that don't
+  belong in source code
 - **Interactive TUI** - Full-screen terminal interface for browsing, filtering,
   and managing TODOs
-- **Filtering & sorting** - Flexible query expressions to find exactly what you need
+- **Filtering & sorting** - Flexible query expressions to find exactly what you
+  need
 - **Auto-import** - Automatically assign tracking IDs to untracked TODOs
-- **Git integration** - Automatically finds repository root and respects .gitignore
+- **Git integration** - Automatically finds repository root, respects
+  .gitignore, and derives creation/completion dates and history from version
+  control
 
 ## Installation
 
@@ -38,22 +44,44 @@ The binary `tdz` will be available in your cargo `bin` directory.
 # Launch interactive TUI (default)
 tdz
 
-# List all projects found in TODOs
-tdz --list-projects
+# List todos in compact table format
+tdz todo list
 
-# List all contexts found in TODOs
-tdz --list-contexts
+# Show full details for a specific todo
+tdz todo get 42
 
-# Add all untracked TODOs (assign IDs)
+# Assign IDs to untracked TODOs
 tdz todo add --all
+tdz todo add --location src/main.rs:42
 
-# Filter TODOs
-tdz -f "priority=A"
+# Edit or remove a todo
+tdz todo edit 42
+tdz todo remove 42
 
-# Sort TODOs
-tdz -s "priority:asc > creation_date:desc"
+# Show the commit history of a todo
+tdz todo trace 42
 
-# Exclude paths
+# Restore the todo store from VCS history
+tdz todo import
+
+# List all tags with counts
+tdz tag list
+
+# Summary statistics
+tdz summary
+
+# Validate todo structure (duplicate IDs, orphan references)
+tdz lint
+tdz lint --fix
+
+# Filter and sort (see 'tdz todo list --help' for full syntax)
+tdz todo list -f "priority=A"
+tdz todo list -s "priority:asc > creation_date:desc"
+
+# Machine-readable output
+tdz todo list --format json
+
+# Exclude paths (TUI)
 tdz -E "vendor,node_modules"
 ```
 
@@ -66,9 +94,13 @@ tdz -E "vendor,node_modules"
 | `k` / `↑`    | Previous TODO        |
 | `g` / `Home` | First TODO           |
 | `G` / `End`  | Last TODO            |
-| `l` / `→`    | Toggle completion    |
+| `h` / `←`    | Scroll left          |
+| `l` / `→`    | Scroll right         |
+| `0`          | Deselect             |
+| `Space`      | Toggle status        |
 | `Enter`      | View TODO details    |
 | `e`          | Edit TODO in editor  |
+| `d`          | Remove TODO          |
 | `f`          | Filter TODOs         |
 | `F`          | Reset filter         |
 | `s`          | Sort TODOs           |
@@ -82,22 +114,24 @@ tdz -E "vendor,node_modules"
 Todoozy parses TODO comments with a flexible syntax:
 
 ```todoozy
-TODO [#ID] [(PRIORITY)] [DATES] TITLE [@context] [+project] [key:value]
+TODO [#ID] [(PRIORITY)] TITLE [+tag] [key:value]
 
 [DESCRIPTION]
 ```
 
 ### Components
 
-| Component       | Format         | Example                 |
-|-----------------|----------------|-------------------------|
-| ID              | `#` + number   | `#42`                   |
-| Priority        | `(A)` to `(Z)` | `(A)` = highest         |
-| Creation date   | `YYYY-MM-DD`   | `2024-08-05`            |
-| Completion date | `YYYY-MM-DD`   | `2024-08-10 2024-08-05` |
-| Project         | `+` + name     | `+backend`              |
-| Context         | `@` + name     | `@work`                 |
-| Metadata        | `key:value`    | `assignee:john`         |
+| Component   | Format         | Example         | Notes                              |
+|-------------|----------------|-----------------|------------------------------------|
+| Primary ID  | `#` + number   | `#42`           | Assigned by `tdz todo add`         |
+| Reference   | `&` + number   | `&42`           | Links a comment to todo `#42`      |
+| Priority    | `(A)` to `(Z)` | `(A)` = highest | Follows the ID                     |
+| Tag         | `+` + name     | `+backend`      | Multiple tags allowed              |
+| Metadata    | `key:value`    | `assignee:john` | Keys starting with `_` are reserved |
+| Description | Comment lines  | see below       | Following comment lines            |
+
+Creation and completion dates are tracked automatically via version control,
+not written into the comment.
 
 ### Examples
 
@@ -107,16 +141,16 @@ Simple TODO:
 // TODO Fix the login bug
 ```
 
-With priority and project:
+With priority and tags:
 
 ```rust
-// TODO (A) Implement authentication +backend @security
+// TODO (A) Implement authentication +backend +security
 ```
 
-Full metadata with description:
+Tracked todo with metadata and description:
 
 ```rust
-// TODO #15 (B) 2024-08-14 Refactor database layer +backend db:postgresql
+// TODO #15 (B) Refactor database layer +backend db:postgresql
 //
 // The current implementation needs abstraction.
 // Create a proper DAO layer with traits.
@@ -125,91 +159,121 @@ Full metadata with description:
 Multiline in block comment:
 
 ```go
-/* TODO #23 (C) 2024-03-01 Add caching +performance
+/* TODO #23 (C) Add caching +performance
 
    We need to cache API responses to reduce latency.
    Consider using Redis or in-memory cache.
 */
 ```
 
+A reference to another todo:
+
+```python
+# TODO &15 Also update the DAO tests +backend
+```
+
+### Standalone `.tdz` files
+
+Files with a `.tdz` extension use a Markdown-like format: a line starting
+with `# TODO ` defines a todo, and following lines form its description:
+
+```todoozy
+# TODO (B) Write contributor docs +docs
+
+Cover the comment format, filters, and sorters.
+```
+
 ## Supported Languages
 
-| Language   | Extensions                  |
-|------------|-----------------------------|
-| Bash       | `.bash`                     |
-| CSS        | `.css`                      |
-| Dockerfile | `Dockerfile`, `.dockerfile` |
-| Go         | `.go`                       |
-| Java       | `.java`                     |
-| Ksh        | `.ksh`                      |
-| LESS       | `.less`                     |
-| Makefile   | `Makefile`, `.mk`           |
-| Markdown   | `.md`                       |
-| Protobuf   | `.proto`                    |
-| Python     | `.py`                       |
-| Rust       | `.rs`                       |
-| SCSS       | `.scss`                     |
-| Shell      | `.sh`                       |
-| Terraform  | `.tf`                       |
-| TypeScript | `.ts`, `.tsx`               |
-| YAML       | `.yaml`, `.yml`             |
-| Zsh        | `.zsh`                      |
+| Language   | Extensions / Filenames                                |
+|------------|-------------------------------------------------------|
+| Bash       | `.bash` (+ shebang)                                   |
+| C          | `.c`, `.h`                                            |
+| C++        | `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`          |
+| C#         | `.cs`                                                 |
+| CSS        | `.css`                                                |
+| Dockerfile | `Dockerfile`, `.dockerfile`                           |
+| Go         | `.go`                                                 |
+| HTML       | `.html`, `.htm`                                       |
+| Java       | `.java`                                               |
+| JavaScript | `.js`, `.jsx`                                         |
+| Kotlin     | `.kt`, `.kts`                                         |
+| Ksh        | `.ksh` (+ shebang)                                    |
+| LESS       | `.less`                                               |
+| Makefile   | `Makefile`, `makefile`, `GNUmakefile`, `.mk`          |
+| Markdown   | `.md`                                                 |
+| PHP        | `.php`                                                |
+| Protobuf   | `.proto`                                              |
+| Python     | `.py`                                                 |
+| Ruby       | `.rb`                                                 |
+| Rust       | `.rs`                                                 |
+| SCSS       | `.scss`                                               |
+| Shell      | `.sh` (+ shebang)                                     |
+| SQL        | `.sql`                                                |
+| Swift      | `.swift`                                              |
+| Terraform  | `.tf`                                                 |
+| Todoozy    | `.tdz`                                                |
+| TypeScript | `.ts`, `.tsx`                                         |
+| YAML       | `.yaml`, `.yml`                                       |
+| Zsh        | `.zsh` (+ shebang)                                    |
 
 ## Configuration
 
-Todoozy uses a `todoozy.json` file in your repository root:
+Todoozy uses a `todoozy.json` file in your repository root (all fields
+optional):
 
 ```json
 {
   "exclude": ["vendor", "node_modules"],
-  "filter": "priority>Z",
-  "sorter": "priority:asc > creation_date:desc"
+  "filter": "priority>=z",
+  "sorter": "priority:asc > creation_date:desc",
+  "todo_token": null
 }
 ```
 
-| Field        | Description                    |
-|--------------|--------------------------------|
-| `exclude`    | Paths to exclude from scanning |
-| `filter`     | Default filter expression      |
-| `sorter`     | Default sort expression        |
+| Field        | Description                                  |
+|--------------|----------------------------------------------|
+| `exclude`    | Paths to exclude from scanning               |
+| `filter`     | Default filter expression                    |
+| `sorter`     | Default sort expression                      |
+| `todo_token` | Comment keyword to scan for (default `TODO`) |
+
+Issued todo IDs are tracked in `.tdz/ids` at the repository root; commit this
+file so IDs stay stable across machines.
 
 ### Filter Syntax
 
+`<property><relation><value>`, combined with `and`, `or`, `not`, and
+parentheses.
+
+- **Properties**: `file`, `priority`, `tag`, `creation_date`,
+  `completion_date`
+- **Relations**: `=`, `!=`, `>`, `>=`, `<`, `<=`
+- **Values**: priority letter (`A` highest, so `priority>B` means *higher*
+  than B), date (`YYYY-MM-DD`), tag name, or file path
+
 ```bash
-# By priority
 priority=A
-priority>B
-
-# By project or context
-project=backend
-context=work
-
-# By date
+tag=backend
 creation_date>=2024-03-01
-
-# By file
-file=/path/to/file.rs
-
-# Logical operators
-priority=A or priority=B
-(priority=A or priority=B) and project=backend
-not context=personal
+(priority=A or priority=B) and tag=backend
+not tag=personal
 ```
 
 ### Sort Syntax
 
-Sort by multiple fields with direction:
+`<field>[:asc|:desc]`, chained with `>` (left-to-right precedence). Direction
+defaults to `asc`.
+
+- **Fields**: `id`, `title`, `file`, `line_number`, `priority`,
+  `creation_date`, `completion_date`
+- **Special**: `tag:<name>` sorts todos that have the tag first
 
 ```bash
-# Single field
 priority:asc
-
-# Multiple fields (left to right precedence)
 priority:asc > creation_date:desc
-file:asc > line_number:asc
+tag:backend > file:asc > line_number:asc
 ```
-
-Sortable fields: `title`, `file`, `line_number`, `priority`, `creation_date`, `completion_date`
 
 ## Objectives
 

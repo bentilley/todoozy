@@ -10,14 +10,14 @@ fn bench_todo_parser(c: &mut Criterion) {
         b.iter(|| todo(black_box(small)))
     });
 
-    // Medium TODO: title with projects and contexts
-    let medium = "Fix the bug in the parser +bugfix @urgent";
+    // Medium TODO: title with tags
+    let medium = "Fix the bug in the parser +bugfix +urgent";
     group.bench_function("medium_with_tags", |b| {
         b.iter(|| todo(black_box(medium)))
     });
 
-    // Large TODO: all features - id, priority, dates, title, projects, contexts, metadata, description
-    let large = r#"#123 (A) 2026-03-25 2026-03-20 Fix the critical authentication bug +security +auth @urgent @backend due:2026-04-01 assigned:alice
+    // Large TODO: all features - id, priority, title, tags, metadata, description
+    let large = r#"#123 (A) Fix the critical authentication bug +security +auth +urgent +backend due:2026-04-01 assigned:alice
 
 This is a detailed description of the bug that needs to be fixed.
 
@@ -36,14 +36,14 @@ See also: https://example.com/issue/123 +followup"#;
         b.iter(|| todo(black_box(large)))
     });
 
-    // Stress test: many projects and contexts
-    let many_tags = "Refactor module +tag1 +tag2 +tag3 +tag4 +tag5 +tag6 +tag7 +tag8 @ctx1 @ctx2 @ctx3 @ctx4 @ctx5 @ctx6 @ctx7 @ctx8";
+    // Stress test: many tags
+    let many_tags = "Refactor module +tag1 +tag2 +tag3 +tag4 +tag5 +tag6 +tag7 +tag8 +ctx1 +ctx2 +ctx3 +ctx4 +ctx5 +ctx6 +ctx7 +ctx8";
     group.bench_function("many_tags", |b| {
         b.iter(|| todo(black_box(many_tags)))
     });
 
     // Stress test: long description with code block
-    let code_block = r##"#42 (B) 2026-03-25 Parse code blocks correctly +parser
+    let code_block = r##"#42 (B) Parse code blocks correctly +parser
 
 This TODO contains a code block that should be parsed correctly:
 

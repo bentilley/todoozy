@@ -7,7 +7,7 @@ pub fn generate_large_file(num_chunks: usize, code: &str, func_def: &str, more_c
     for _ in 0..num_chunks {
         content.push_str(&format!(
             r#"
-// TODO (A) 2024-01-01 Todo with priority and date +project @context
+// TODO (A) Todo with priority and tags +project +context
 //
 // This is a multi-line description that spans several lines to test the parser's handling of
 // continuation lines.
