@@ -21,16 +21,16 @@ impl Walk {
         let mut builder = ignore::WalkBuilder::new(&config.root);
         builder.hidden(false);
 
-        if let Some(to_exclude) = &config.exclude {
-            let mut exclude = ignore::overrides::OverrideBuilder::new("./");
-            // exclude.add("!.git/").unwrap();
+        let mut exclude = ignore::overrides::OverrideBuilder::new(&config.root);
+        exclude.add("!.git/").unwrap();
 
+        if let Some(to_exclude) = &config.exclude {
             for e in to_exclude {
                 exclude.add(&format!("!{}", e)).unwrap();
             }
-
-            builder.overrides(exclude.build().unwrap());
         }
+
+        builder.overrides(exclude.build().unwrap());
 
         Self {
             ignore_walk: builder.build_parallel(),
@@ -150,7 +150,55 @@ mod tests {
         });
 
         let visited = visited.lock().unwrap();
-        assert!(visited.contains("regular.txt"), "should visit regular files");
+        assert!(
+            visited.contains("regular.txt"),
+            "should visit regular files"
+        );
         assert!(!visited.contains("test.sock"), "should skip socket files");
+    }
+
+    #[test]
+    fn test_walk_skips_git_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // .git contents (e.g. sample hooks) must never be walked...
+        let git_hooks = root.join(".git/hooks");
+        fs::create_dir_all(&git_hooks).unwrap();
+        File::create(git_hooks.join("sendemail-validate.sample")).unwrap();
+
+        // ...including nested .git dirs (submodules, worktrees)
+        let nested_hooks = root.join("sub/.git/hooks");
+        fs::create_dir_all(&nested_hooks).unwrap();
+        File::create(nested_hooks.join("commit-msg.sample")).unwrap();
+
+        File::create(root.join("real.rs")).unwrap();
+        File::create(root.join("sub/keep.rs")).unwrap();
+
+        let config = WalkConfig::new(root.to_str().unwrap(), None);
+        let walk = Walk::new(&config);
+
+        let visited: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+
+        walk.run(|| {
+            let visited = Arc::clone(&visited);
+            move |path: &std::path::Path| {
+                let filename = path.file_name().unwrap().to_str().unwrap().to_string();
+                visited.lock().unwrap().insert(filename);
+            }
+        });
+
+        let visited = visited.lock().unwrap();
+        assert!(visited.contains("real.rs"));
+        assert!(visited.contains("keep.rs"));
+        assert!(
+            !visited.contains("sendemail-validate.sample"),
+            "should skip files under .git"
+        );
+        assert!(
+            !visited.contains("commit-msg.sample"),
+            "should skip files under nested .git"
+        );
+        assert_eq!(visited.len(), 2);
     }
 }
