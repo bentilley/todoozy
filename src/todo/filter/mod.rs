@@ -282,6 +282,122 @@ impl Display for All {
     }
 }
 
+/// Case-insensitive substring match against the todo title.
+#[derive(Debug, Clone)]
+pub struct TitleFilter {
+    pub needle: String,
+}
+
+impl Filter for TitleFilter {
+    fn filter(&self, todo: &crate::todo::Todo) -> bool {
+        todo.title
+            .to_lowercase()
+            .contains(&self.needle.to_lowercase())
+    }
+
+    fn box_clone(&self) -> Box<dyn Filter> {
+        Box::new(self.clone())
+    }
+}
+
+impl Display for TitleFilter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "title~{}", self.needle)
+    }
+}
+
+/// Matches todos whose repo-relative file path starts with `prefix`.
+///
+/// Leading `./` components are stripped from the todo's path before
+/// comparing, so a prefix of `src/auth` matches `./src/auth/login.rs`.
+#[derive(Debug, Clone)]
+pub struct PathPrefixFilter {
+    pub prefix: String,
+}
+
+impl Filter for PathPrefixFilter {
+    fn filter(&self, todo: &crate::todo::Todo) -> bool {
+        todo.location
+            .file_path
+            .as_ref()
+            .map(|p| {
+                crate::todo::normalize_ref_path(p)
+                    .to_string_lossy()
+                    .starts_with(&self.prefix)
+            })
+            .unwrap_or(false)
+    }
+
+    fn box_clone(&self) -> Box<dyn Filter> {
+        Box::new(self.clone())
+    }
+}
+
+impl Display for PathPrefixFilter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "path~{}", self.prefix)
+    }
+}
+
+/// Matches todos whose metadata maps `key` to a value equal to `value`.
+#[derive(Debug, Clone)]
+pub struct MetadataFilter {
+    pub key: String,
+    pub value: String,
+}
+
+impl Filter for MetadataFilter {
+    fn filter(&self, todo: &crate::todo::Todo) -> bool {
+        todo.metadata
+            .get(&self.key)
+            .map(|values| values.iter().any(|v| v == &self.value))
+            .unwrap_or(false)
+    }
+
+    fn box_clone(&self) -> Box<dyn Filter> {
+        Box::new(self.clone())
+    }
+}
+
+impl Display for MetadataFilter {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}", self.key, self.value)
+    }
+}
+
+/// Filter constructors for the positional-filter shorthand on
+/// `tdz todo list` (see `tdz todo list --help`).
+pub mod positional {
+    use super::*;
+
+    pub fn tag(tag: &str) -> Box<dyn Filter> {
+        Box::new(PropertyFilter {
+            property: Property::Tag,
+            relation: Relation::Equal,
+            value: tag.to_string(),
+        })
+    }
+
+    pub fn metadata(key: &str, value: &str) -> Box<dyn Filter> {
+        Box::new(MetadataFilter {
+            key: key.to_string(),
+            value: value.to_string(),
+        })
+    }
+
+    pub fn path_prefix(prefix: &str) -> Box<dyn Filter> {
+        Box::new(PathPrefixFilter {
+            prefix: prefix.to_string(),
+        })
+    }
+
+    pub fn title(needle: &str) -> Box<dyn Filter> {
+        Box::new(TitleFilter {
+            needle: needle.to_string(),
+        })
+    }
+}
+
 impl FromStr for Box<dyn Filter> {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
@@ -418,5 +534,62 @@ mod tests {
             }),
         };
         assert_eq!(format!("{}", filter), "not priority=A");
+    }
+
+    fn todo_with(title: &str, file: Option<&str>, metadata: &[(&str, &str)]) -> Todo {
+        let mut todo = Todo::new(
+            TodoInfoBuilder::default()
+                .title(title.to_string())
+                .build()
+                .unwrap(),
+            Location::new(file.map(|f| f.to_string()), 1, 1),
+        );
+        for (key, value) in metadata {
+            todo.metadata.set(key, value);
+        }
+        todo
+    }
+
+    #[test]
+    fn test_title_filter_case_insensitive() {
+        let filter = positional::title("LOGIN");
+        assert!(filter.filter(&todo_with("Fix the login bug", None, &[])));
+        assert!(!filter.filter(&todo_with("Rework billing schema", None, &[])));
+    }
+
+    #[test]
+    fn test_path_prefix_filter_strips_leading_dot_slash() {
+        let filter = positional::path_prefix("src/auth");
+        assert!(filter.filter(&todo_with("t", Some("./src/auth/login.rs"), &[])));
+        assert!(!filter.filter(&todo_with("t", Some("./src/billing/mod.rs"), &[])));
+    }
+
+    #[test]
+    fn test_path_prefix_filter_no_path() {
+        let filter = positional::path_prefix("src");
+        assert!(!filter.filter(&todo_with("t", None, &[])));
+    }
+
+    #[test]
+    fn test_metadata_filter_matches_any_value() {
+        let filter = positional::metadata("assignee", "john");
+        assert!(filter.filter(&todo_with("t", None, &[("assignee", "john")])));
+        assert!(filter.filter(&todo_with(
+            "t",
+            None,
+            &[("assignee", "mary"), ("assignee", "john")]
+        )));
+        assert!(!filter.filter(&todo_with("t", None, &[("assignee", "mary")])));
+        assert!(!filter.filter(&todo_with("t", None, &[("owner", "john")])));
+    }
+
+    #[test]
+    fn test_positional_tag_filter() {
+        let filter = positional::tag("billing");
+        let mut todo = todo_with("t", None, &[]);
+        assert!(!filter.filter(&todo));
+        todo.tags.push("billing".to_string());
+        assert!(filter.filter(&todo));
+        assert_eq!(format!("{}", filter), "tag=billing");
     }
 }

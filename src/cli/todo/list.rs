@@ -2,16 +2,11 @@ use super::{OutputFormat, TodoCommand};
 use crate::cli::args::{Command, Mode};
 use crate::cli::config;
 use crate::cli::error;
+use std::path::Path;
 use std::process::ExitCode;
 use todoozy::todo::filter;
 use todoozy::todo::sort;
 
-// TODO (C) Positional filter arguments +hash-refactor
-//
-// `tdz todo list +billing src/auth fix` as shorthand for -f expressions.
-// Token shape determines the filter: `+tag`, `key:value` metadata, an
-// existing path/prefix, otherwise a title substring. Multiple positionals
-// AND together; -f remains for complex expressions.
 pub const USAGE: &str = r#"List todos in compact table format
 
 Usage: tdz todo list [OPTIONS]
@@ -55,6 +50,17 @@ Sort syntax (-s, --sort '<SORT>'):
         priority:asc
         priority:asc > creation_date:desc
         tag:backend > file:asc > line_number:asc
+
+Positional arguments are shorthand filters, AND-ed together and
+combined with -f. Token shape decides the filter:
+
+    +billing        todos tagged +billing
+    assignee:john   todos with metadata assignee=john
+    src/auth        todos under a path prefix (for existing
+                    paths/prefixes, or anything containing /)
+    fixme           title substring match (case-insensitive)
+
+Example: tdz todo list +billing src/auth fix
 "#;
 
 pub struct TodoListOptions {
@@ -111,6 +117,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut opts = TodoListOptions::default();
+    let mut positionals: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
         match arg {
@@ -120,11 +127,45 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
             Short('n') | Long("limit") => opts.limit = Some(parser.value()?.parse()?),
             Short('s') | Long("sort") => opts.sorter = Some(parser.value()?.parse()?),
             Long("help") => return Ok(Mode::Help(USAGE)),
+            Value(arg) => positionals.push(arg.string()?),
             _ => return Err(arg.unexpected().into()),
         }
     }
 
+    if !positionals.is_empty() || opts.filter.is_some() {
+        let mut filters: Vec<Box<dyn filter::Filter>> = positionals
+            .iter()
+            .map(|arg| positional_filter(arg))
+            .collect();
+        if let Some(filter) = opts.filter.take() {
+            filters.push(filter);
+        }
+        opts.filter = Some(Box::new(filter::Conjunction { filters }));
+    }
+
     Ok(Mode::Cli(Command::Todo(TodoCommand::List(opts))))
+}
+
+/// Build a filter from a positional argument, using its token shape:
+/// `+tag`, `key:value` metadata, an existing path/prefix (or anything
+/// containing `/`), otherwise a title substring.
+fn positional_filter(token: &str) -> Box<dyn filter::Filter> {
+    let path_like = token.contains('/') || Path::new(token).exists();
+
+    if let Some(tag) = token.strip_prefix('+').filter(|t| !t.is_empty()) {
+        filter::positional::tag(tag)
+    } else if path_like {
+        // Todo paths are repo-relative without a leading `./`.
+        filter::positional::path_prefix(token.strip_prefix("./").unwrap_or(token))
+    } else if let Some((key, value)) = token.split_once(':') {
+        if !key.is_empty() && !value.is_empty() {
+            filter::positional::metadata(key, value)
+        } else {
+            filter::positional::title(token)
+        }
+    } else {
+        filter::positional::title(token)
+    }
 }
 
 pub fn list(conf: &config::Config, opts: &TodoListOptions) -> error::Result<ExitCode> {
@@ -237,6 +278,69 @@ mod tests {
         );
         todo.completion_date = Some(completion_date.and_hms_opt(0, 0, 0).unwrap().and_utc());
         todo
+    }
+
+    #[test]
+    fn test_positional_filter_tag() {
+        assert_eq!(format!("{}", positional_filter("+billing")), "tag=billing");
+    }
+
+    #[test]
+    fn test_positional_filter_path_prefix() {
+        // Contains `/`, so treated as a path prefix even if it doesn't exist.
+        assert_eq!(
+            format!("{}", positional_filter("src/auth")),
+            "path~src/auth"
+        );
+        // Leading `./` is stripped to match repo-relative todo paths.
+        assert_eq!(
+            format!("{}", positional_filter("./src/auth")),
+            "path~src/auth"
+        );
+        // Existing single-component path.
+        assert_eq!(format!("{}", positional_filter("src")), "path~src");
+    }
+
+    #[test]
+    fn test_positional_filter_metadata() {
+        assert_eq!(
+            format!("{}", positional_filter("assignee:john")),
+            "assignee:john"
+        );
+    }
+
+    #[test]
+    fn test_positional_filter_title_substring() {
+        assert_eq!(format!("{}", positional_filter("fixme")), "title~fixme");
+        // Malformed tags/metadata fall back to title substrings.
+        assert_eq!(format!("{}", positional_filter("+")), "title~+");
+        assert_eq!(format!("{}", positional_filter(":value")), "title~:value");
+    }
+
+    #[test]
+    fn test_parse_opts_positionals_and_filter_combine() {
+        let parser = lexopt::Parser::from_iter(["tdz", "+billing", "-f", "priority=A", "fixme"]);
+        match parse_opts(parser).unwrap() {
+            Mode::Cli(Command::Todo(TodoCommand::List(opts))) => {
+                let filter = opts.filter.expect("positionals should build a filter");
+                assert_eq!(
+                    format!("{}", filter),
+                    "(tag=billing and title~fixme and priority=A)"
+                );
+            }
+            _ => panic!("expected Cli mode"),
+        }
+    }
+
+    #[test]
+    fn test_parse_opts_no_filter_by_default() {
+        let parser = lexopt::Parser::from_iter(["tdz"]);
+        match parse_opts(parser).unwrap() {
+            Mode::Cli(Command::Todo(TodoCommand::List(opts))) => {
+                assert!(opts.filter.is_none());
+            }
+            _ => panic!("expected Cli mode"),
+        }
     }
 
     #[test]
