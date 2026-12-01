@@ -50,14 +50,9 @@ impl<'de> Deserialize<'de> for Box<dyn Sorter> {
     }
 }
 
-// TODO (D) Rename the `id` sort property to `ref` +hash-refactor
-//
-// Sorting is already by ref_hash; rename the property (and its parser
-// string) so users write `-s "ref:asc"` instead of `-s "id:asc"`.
-// Consider accepting `id` as a silent alias for one release.
 #[derive(Debug, PartialEq, Clone)]
 enum Property {
-    Id,
+    Ref,
     Title,
     File,
     LineNumber,
@@ -69,7 +64,7 @@ enum Property {
 impl Display for Property {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Property::Id => write!(f, "id"),
+            Property::Ref => write!(f, "ref"),
             Property::Title => write!(f, "title"),
             Property::File => write!(f, "file"),
             Property::LineNumber => write!(f, "line_number"),
@@ -122,8 +117,7 @@ impl Default for PropertySorter {
 impl Sorter for PropertySorter {
     fn compare(&self, a: &crate::todo::Todo, b: &crate::todo::Todo) -> std::cmp::Ordering {
         let ord = match self.property {
-            // Legacy "id" property sorts by ref.
-            Property::Id => a.ref_hash().cmp(&b.ref_hash()),
+            Property::Ref => a.ref_hash().cmp(&b.ref_hash()),
             Property::Title => a.title.cmp(&b.title),
             Property::File => a.location.file_path.cmp(&b.location.file_path),
             Property::LineNumber => a.location.start_line_num.cmp(&b.location.start_line_num),
@@ -242,13 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn test_serialize_json_sorter_id() {
+    fn test_serialize_json_sorter_ref() {
         let sorter: Box<dyn Sorter> = Box::new(PropertySorter {
-            property: Property::Id,
+            property: Property::Ref,
             direction: Direction::Ascending,
         });
         let json = serde_json::to_string(&sorter).unwrap();
-        assert_eq!(json, "\"id:asc\"");
+        assert_eq!(json, "\"ref:asc\"");
     }
 
     #[test]

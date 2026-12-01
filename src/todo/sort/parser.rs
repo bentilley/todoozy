@@ -13,9 +13,11 @@ type IResult<'a, O> = nom::IResult<&'a str, O, VerboseError<&'a str>>;
 
 fn property(i: &str) -> IResult<'_, Property> {
     context(
-        "property (id, title, file, line_number, priority, creation_date, completion_date)",
+        "property (ref, title, file, line_number, priority, creation_date, completion_date)",
         alt((
-            value(Property::Id, tag("id")),
+            value(Property::Ref, tag("ref")),
+            // Silent alias for `ref`, kept for one release.
+            value(Property::Ref, tag("id")),
             value(Property::Title, tag("title")),
             value(Property::File, tag("file")),
             value(Property::LineNumber, tag("line_number")),
@@ -97,7 +99,9 @@ mod tests {
 
     #[test]
     fn test_property() {
-        assert_eq!(property("id"), Ok(("", Property::Id)));
+        assert_eq!(property("ref"), Ok(("", Property::Ref)));
+        // `id` is a silent alias for `ref`, kept for one release.
+        assert_eq!(property("id"), Ok(("", Property::Ref)));
         assert_eq!(property("title"), Ok(("", Property::Title)));
         assert_eq!(property("file"), Ok(("", Property::File)));
         assert_eq!(property("line_number"), Ok(("", Property::LineNumber)));
@@ -148,11 +152,11 @@ mod tests {
             ))
         );
         assert_eq!(
-            property_sort("id:desc"),
+            property_sort("ref:desc"),
             Ok((
                 "",
                 PropertySorter {
-                    property: Property::Id,
+                    property: Property::Ref,
                     direction: Direction::Descending
                 }
             ))
@@ -160,9 +164,9 @@ mod tests {
     }
 
     #[test]
-    fn test_id_sort_comparison() {
+    fn test_ref_sort_comparison() {
         let sorter = PropertySorter {
-            property: Property::Id,
+            property: Property::Ref,
             direction: Direction::Ascending,
         };
         let a = Todo::new(
@@ -177,7 +181,7 @@ mod tests {
             TodoInfoBuilder::default().build().unwrap(),
             Location::default(),
         );
-        // The legacy `id` property sorts by ref_hash.
+        // The `ref` property sorts by ref_hash.
         assert_eq!(sorter.compare(&a, &b), a.ref_hash().cmp(&b.ref_hash()));
         assert_eq!(sorter.compare(&b, &a), b.ref_hash().cmp(&a.ref_hash()));
         assert_eq!(sorter.compare(&a, &c), a.ref_hash().cmp(&c.ref_hash()));

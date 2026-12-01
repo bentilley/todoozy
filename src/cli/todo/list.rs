@@ -46,7 +46,7 @@ Sort syntax (-s, --sort '<SORT>'):
 
     <field>[:asc|:desc] [> <field>[:asc|:desc] ...]
 
-    Fields:       id, title, file, line_number, priority, creation_date,
+    Fields:       ref, title, file, line_number, priority, creation_date,
                   completion_date
     Special:      tag:<name>   todos with the tag sort first
     Direction:    asc (default) or desc; '>' chains fields with
