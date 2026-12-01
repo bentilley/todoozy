@@ -71,7 +71,7 @@ pub fn done(conf: &config::Config, opts: &TodoDoneOptions) -> error::Result<Exit
         .map_err(|e| format!("Error removing todo: {}", e))?;
 
     if opts.commit {
-        let message = format!("Complete todo {}: {}", ref_display, title);
+        let message = format!("docs(tdz): complete {} {}", ref_display, title);
         tdz.stage_todo_removal(&todo)
             .map_err(|e| format!("Error staging todo completion: {}", e))?;
         tdz.commit(&message)
