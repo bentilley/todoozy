@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
-use todoozy::provider::vcs::create_vcs_backend;
+use todoozy::provider::vcs::{create_vcs_backend, CommitStatus};
 use todoozy::provider::FileSystemProvider;
 use todoozy::todo::Todo;
 
@@ -32,9 +32,11 @@ pub enum PipelineMsg {
     /// Todos reconstructed from VCS history (carry their own dates).
     VcsTodos(Vec<Todo>),
     /// A background trace hydrated a todo's creation date.
+    /// `committed` is None when there's no VCS backend to ask.
     Traced {
         key: TodoKey,
         creation: Option<DateTime<Utc>>,
+        committed: Option<bool>,
     },
     /// Non-fatal worker error.
     Error(String),
@@ -99,17 +101,29 @@ pub fn start(
                         let Some(vcs) = vcs.as_ref() else {
                             return;
                         };
-                        let creation = vcs
-                            .trace_todo(&todo)
+                        let key = (
+                            todo.location.file_path.clone().unwrap_or_default(),
+                            todo.location.start_line_num,
+                        );
+                        // Committed-ness first (cheap HEAD comparison):
+                        // worktree-only todos can't be traced, so skip the
+                        // blame walk for them.
+                        let committed = vcs
+                            .commit_status(&todo)
                             .ok()
-                            .and_then(|history| history.last().map(|(meta, _)| meta.timestamp));
+                            .map(|status| status != CommitStatus::WorktreeOnly);
+                        let creation = match committed {
+                            Some(false) => None,
+                            _ => vcs
+                                .trace_todo(&todo)
+                                .ok()
+                                .and_then(|history| history.last().map(|(meta, _)| meta.timestamp)),
+                        };
                         if alive(&generation) {
                             let _ = tx.send(PipelineMsg::Traced {
-                                key: (
-                                    todo.location.file_path.clone().unwrap_or_default(),
-                                    todo.location.start_line_num,
-                                ),
+                                key,
                                 creation,
+                                committed,
                             });
                         }
                     },

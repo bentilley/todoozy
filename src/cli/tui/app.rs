@@ -91,6 +91,9 @@ impl TodoList {
 struct TodoItem {
     todo: Rc<RefCell<Todo>>,
     status: Status,
+    /// Whether the todo is in git history yet; None while unknown (not
+    /// traced yet, or no VCS backend). False = worktree-only.
+    committed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,7 +104,11 @@ enum Status {
 
 impl TodoItem {
     fn new(status: Status, todo: Rc<RefCell<Todo>>) -> Self {
-        Self { status, todo }
+        Self {
+            status,
+            todo,
+            committed: None,
+        }
     }
 }
 
@@ -274,16 +281,21 @@ impl App {
                     }
                 }
             }
-            Traced { key, creation } => {
-                if let Some(creation) = creation {
-                    for cell in &self.todo_view {
-                        let mut todo = cell.borrow_mut();
-                        if pipeline::todo_key(&todo).as_ref() == Some(&key)
-                            && todo.creation_date.is_none()
-                        {
-                            todo.creation_date = Some(creation);
-                            break;
+            Traced {
+                key,
+                creation,
+                committed,
+            } => {
+                for item in &mut self.todo_list.items {
+                    if pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key) {
+                        let mut todo = item.todo.borrow_mut();
+                        if let Some(creation) = creation {
+                            if todo.creation_date.is_none() {
+                                todo.creation_date = Some(creation);
+                            }
                         }
+                        item.committed = committed;
+                        break;
                     }
                 }
             }
@@ -595,7 +607,8 @@ impl App {
     }
 
     fn render_selected_item(&self, area: Rect, buf: &mut Buffer) {
-        let todo = &self.todo_list.selected().unwrap().todo;
+        let selected = self.todo_list.selected().unwrap();
+        let todo = &selected.todo;
 
         let block = Block::new()
             .title(Line::raw(format!("[selected]")).left_aligned())
@@ -608,7 +621,12 @@ impl App {
         let mut spans: Vec<Span> = Vec::new();
         spans.push(Span::styled(
             format!("{} ", todo.borrow().display_ref(6)),
-            Style::new().fg(Color::Green),
+            // Worktree-only todos get a yellow ref, like the old
+            // untracked styling; committed ones are green.
+            Style::new().fg(match selected.committed {
+                Some(false) => Color::Yellow,
+                _ => Color::Green,
+            }),
         ));
         spans.push(Span::styled(
             todo.borrow().title.clone(),
@@ -707,18 +725,19 @@ impl App {
             .map(|t| Span::styled(format!(" +{}", t), Style::new().fg(Color::Magenta)))
             .collect();
 
-        // TODO (D) Visually distinguish worktree-only todos from committed ones +tui +hash-refactor
-        //
-        // "Committed is the new imported": todos that only exist in the
-        // worktree (not yet in git history) should render differently (e.g.
-        // yellow ref, like the old untracked styling). Committed-ness comes
-        // from the VCS backend (compare against HEAD / blame) - fold into
-        // the background trace pipeline once that exists. May also be
-        // useful outside the TUI (list output, summary).
         let spans: Vec<Span> = vec![
             Span::styled(
-                format!("{:<width$} ", todo_item.todo.borrow().display_ref(ref_len), width = ref_len),
-                Style::new().fg(Color::Green),
+                format!(
+                    "{:<width$} ",
+                    todo_item.todo.borrow().display_ref(ref_len),
+                    width = ref_len
+                ),
+                // Worktree-only todos get a yellow ref, like the old
+                // untracked styling; committed ones are green.
+                Style::new().fg(match todo_item.committed {
+                    Some(false) => Color::Yellow,
+                    _ => Color::Green,
+                }),
             ),
             // TODO (E) What are we going to do with the [ ] checkbox in the UI?
             //

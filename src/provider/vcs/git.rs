@@ -2,7 +2,7 @@
 
 use super::{
     error::{Error, Result},
-    VcsBackend,
+    CommitStatus, VcsBackend,
 };
 use crate::fs::{FileType, FileTypeAwarePath};
 use crate::todo::{parser::TodoParser, Todo, Todos};
@@ -392,6 +392,23 @@ impl GitBackend {
         Ok(self.parser.parse_bytes(blob.content(), file_type))
     }
 
+    /// A plain-English reason a todo cannot be traced, when the
+    /// worktree-vs-HEAD relationship explains it. Returns None when the
+    /// todo's committed state doesn't obviously explain a trace failure.
+    fn explain_trace_failure(&self, todo: &Todo, rel_path: &Path) -> Option<Error> {
+        match self.commit_status(todo) {
+            Ok(CommitStatus::WorktreeOnly) => Some(Error::Custom(
+                "todo only exists in the worktree (not yet committed); commit it before tracing"
+                    .to_string(),
+            )),
+            Ok(CommitStatus::Dirty) => Some(Error::Custom(format!(
+                "file {} has uncommitted changes; blame line numbers may not line up - commit or stash the file and retry",
+                rel_path.display()
+            ))),
+            _ => None,
+        }
+    }
+
     fn get_history_for_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
         // 1. get the file path for the todo
         let file_path = todo
@@ -407,7 +424,10 @@ impl GitBackend {
             .unwrap_or_else(|_| file_path.clone());
 
         // 2. get the git blame for that file path
-        let blame = self.repo.blame_file(&rel_path, None)?;
+        let blame = self
+            .repo
+            .blame_file(&rel_path, None)
+            .map_err(|e| self.explain_trace_failure(todo, &rel_path).unwrap_or(e.into()))?;
         // 3. get the blame hunk for the start line of the todo
         let hunk = blame
             .get_line(todo.location.start_line_num)
@@ -424,7 +444,10 @@ impl GitBackend {
         // The hunk's path is the path of the file as it existed in `commit`,
         // which may differ from `rel_path` (HEAD's path) if the file was
         // renamed at some point between `commit` and HEAD.
-        let mut tracking_path = hunk.path().map(Path::to_path_buf).unwrap_or(rel_path);
+        let mut tracking_path = hunk
+            .path()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| rel_path.clone());
 
         // 5. get the blob for the target commit and file path and parse all todos from that blob
         //
@@ -439,7 +462,14 @@ impl GitBackend {
         let mut current = todos
             .into_iter()
             .find(|t| t.location.start_line_num == target_line)
-            .ok_or_else(|| Error::Custom("todo not found in blamed commit".to_string()))?;
+            .ok_or_else(|| {
+                // The todo may be worktree-only, or uncommitted edits may
+                // have shifted blame lines; say so plainly if so.
+                self.explain_trace_failure(todo, &rel_path)
+                    .unwrap_or_else(|| {
+                        Error::Custom("todo not found in blamed commit".to_string())
+                    })
+            })?;
         current.location.file_path = Some(tracking_path.clone());
 
         let mut history = Vec::new();
@@ -548,6 +578,43 @@ impl VcsBackend for GitBackend {
 
     fn trace_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
         self.get_history_for_todo(todo)
+    }
+
+    fn commit_status(&self, todo: &Todo) -> Result<CommitStatus> {
+        let Some(file_path) = todo.location.file_path.as_ref() else {
+            return Ok(CommitStatus::WorktreeOnly);
+        };
+        let rel_path = self
+            .to_repo_relative_path(file_path)
+            .unwrap_or_else(|_| file_path.clone());
+
+        // Compare against HEAD. Worktree-only detection matches by title or
+        // line (the same heuristic the trace walk uses for parent lookup),
+        // so todos whose lines drifted with uncommitted edits still count
+        // as committed.
+        let head = match self.repo.head() {
+            Ok(head) => head.peel_to_commit()?,
+            // Unborn branch: nothing is committed yet.
+            Err(_) => return Ok(CommitStatus::WorktreeOnly),
+        };
+        let head_todos = self.todos_in_commit_file(&head, &rel_path)?;
+        let in_head = head_todos.iter().any(|t| {
+            t.title == todo.title || t.location.start_line_num == todo.location.start_line_num
+        });
+        if !in_head {
+            return Ok(CommitStatus::WorktreeOnly);
+        }
+
+        let dirty = match self.repo.status_file(&rel_path) {
+            Ok(status) => status != git2::Status::CURRENT,
+            // Untracked (or unreadable) paths count as dirty.
+            Err(_) => true,
+        };
+        Ok(if dirty {
+            CommitStatus::Dirty
+        } else {
+            CommitStatus::Committed
+        })
     }
 
     fn commit(&mut self, message: &str) -> Result<()> {

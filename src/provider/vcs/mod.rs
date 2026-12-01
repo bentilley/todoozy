@@ -15,6 +15,19 @@ use error::Result;
 
 pub use git::CommitMetadata;
 
+/// Where a worktree todo stands relative to HEAD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStatus {
+    /// Present in HEAD at the same path (matched by title or line).
+    Committed,
+    /// Present in HEAD, but the file has uncommitted changes, so blame
+    /// line numbers may not line up with the worktree.
+    Dirty,
+    /// Only exists in the worktree (or its file is untracked) — it is not
+    /// in git history yet.
+    WorktreeOnly,
+}
+
 /// Trait for VCS backends that can extract TODO lifecycle data.
 ///
 /// This trait allows for different VCS implementations (git, hg, svn)
@@ -32,6 +45,11 @@ pub trait VcsBackend: Send {
 
     /// Trace the history of a TODO through the VCS.
     fn trace_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>>;
+
+    /// Cheaply classify a worktree todo's committed-ness against HEAD
+    /// (no blame walk). Backends without a worktree/HEAD distinction may
+    /// always report `Committed`.
+    fn commit_status(&self, todo: &Todo) -> Result<CommitStatus>;
 
     /// Commit the currently staged index contents on top of HEAD.
     fn commit(&mut self, message: &str) -> Result<()>;
