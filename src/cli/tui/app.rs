@@ -31,7 +31,7 @@ use todoozy::todo::filter;
 use todoozy::todo::sort;
 use todoozy::Todo;
 
-// TODO #15 (D) Come up with a way to refactor the TodoList struct into a Widget +refactor
+// TODO (D) Come up with a way to refactor the TodoList struct into a Widget +refactor
 //
 // This feels like something that has to happen so that it doesn't have to live in the same file as
 // the App. They're quite interlinked atm.
@@ -618,7 +618,7 @@ impl App {
 
         text.push_line("\n");
 
-        // TODO #6 (E) Make it so the status reflects todos done since opening the tui
+        // TODO (E) Make it so the status reflects todos done since opening the tui
         // +feature
         //
         // While you're editing todos in the app it keeps track of which ones you've deleted since
@@ -720,7 +720,7 @@ impl App {
                 format!("{:<width$} ", todo_item.todo.borrow().display_ref(ref_len), width = ref_len),
                 Style::new().fg(Color::Green),
             ),
-            // TODO #2 (E) What are we going to do with the [ ] checkbox in the UI?
+            // TODO (E) What are we going to do with the [ ] checkbox in the UI?
             //
             // Not sure how useful this is as toggling the status of todos from the UI is still
             // not well defined. It would be nice to see in progress etc. especially if someone
