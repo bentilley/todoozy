@@ -116,6 +116,48 @@ impl FromIterator<(std::string::String, std::string::String)> for Metadata {
     }
 }
 
+/// Normalize a todo's file path for ref hashing: strip leading `./` components, and for absolute
+/// paths attempt to make them repo-relative via git repo discovery, so refs are stable across
+/// machines/checkouts and match between the fs and VCS providers.
+pub fn normalize_ref_path(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+
+    if path.is_absolute() {
+        if let Ok(repo) = git2::Repository::discover(path) {
+            if let Some(workdir) = repo.workdir() {
+                if let Ok(rel) = path.strip_prefix(workdir) {
+                    return rel.to_path_buf();
+                }
+            }
+        }
+        return path.to_path_buf();
+    }
+
+    path.components()
+        .skip_while(|c| matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// Shortest ref prefix length (hex chars) that distinguishes all the given hashes. Fully-colliding
+/// hashes (identical titles in one file) report full length.
+pub fn unique_ref_prefix_len(hashes: &[u64]) -> usize {
+    let mut hexes: Vec<String> = hashes.iter().map(|h| format!("{:016x}", h)).collect();
+    hexes.sort();
+
+    let mut len = 1;
+    for pair in hexes.windows(2) {
+        let common = pair[0]
+            .bytes()
+            .zip(pair[1].bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if common >= len {
+            len = (common + 1).min(16);
+        }
+    }
+    len
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Location {
     pub file_path: Option<PathBuf>,
@@ -272,6 +314,37 @@ impl Todo {
         }
     }
 
+    /// The todo's ref: a stable identifier derived from its content.
+    ///
+    /// xxh64 (fixed algorithm — refs are user-facing and live in commit
+    /// messages, scripts, and shell history) over the repo-relative file
+    /// path and title. Line numbers are deliberately excluded: they drift
+    /// as code above the todo changes. Tags, metadata, and description are
+    /// excluded for the same reason. Identical titles in one file collide
+    /// fully; `path:line` addressing disambiguates.
+    pub fn ref_hash(&self) -> u64 {
+        use xxhash_rust::xxh64::Xxh64;
+        let mut h = Xxh64::new(0);
+        if let Some(ref p) = self.location.file_path {
+            h.write(normalize_ref_path(p).to_string_lossy().as_bytes());
+        }
+        h.write(&[0]);
+        h.write(self.title.as_bytes());
+        h.finish()
+    }
+
+    /// Full 16-hex-char ref, or the first `len` chars of it.
+    ///
+    /// Display-only; resolving a prefix against a snapshot is the caller's
+    /// job (see `unique_ref_prefix_len`).
+    pub fn display_ref(&self, len: usize) -> String {
+        format!("{:016x}", self.ref_hash())[..len.clamp(1, 16)].to_string()
+    }
+
+    // TODO (A) Delete simple_hash/display_hash once addressing moves to refs +hash-refactor
+    //
+    // Callers (list output, fs hash lookup, with_hash_ids) switch to
+    // ref_hash/display_ref as part of the Address pipeline work.
     /// A simple hash of the todo's location and title, suitable for generating a unique identifier.
     ///
     /// Plan is to use this for generating "IDs" for Todos on the fly, like a git commit hash.
@@ -704,6 +777,13 @@ impl Todos {
         self.warnings.extend(other.warnings);
     }
 
+    /// Ref display prefix length for this collection: the shortest prefix that distinguishes every
+    /// todo, raised to at least `min` so refs keep a uniform, stable shape.
+    pub fn ref_prefix_len(&self, min: usize) -> usize {
+        let hashes: Vec<u64> = self.iter().map(|t| t.ref_hash()).collect();
+        unique_ref_prefix_len(&hashes).max(min).min(16)
+    }
+
     /// Return an enumerated Vec of all todos, sorted by simple hash.
     pub fn with_hash_ids(&self) -> Vec<(usize, Todo)> {
         let mut todos: Vec<Todo> = self.clone().into();
@@ -814,6 +894,88 @@ impl IntoIterator for Todos {
 mod tests {
     use super::*;
     use syntax::TodoInfoBuilder;
+
+    fn ref_todo(path: &str, title: &str) -> Todo {
+        let mut todo = Todo::new(
+            TodoInfoBuilder::default().title(title.to_string()).build().unwrap(),
+            Location::new(Some(path), 10, 12),
+        );
+        todo.priority = Some('B');
+        todo.tags = vec!["backend".to_string()];
+        todo.metadata.set("assignee", "john");
+        todo.description = Some("some longer explanation".to_string());
+        todo
+    }
+
+    #[test]
+    fn test_ref_hash_stable_across_line_moves() {
+        let mut moved = ref_todo("src/main.rs", "fix the bug");
+        moved.location.start_line_num = 87;
+        moved.location.end_line_num = 90;
+        assert_eq!(ref_todo("src/main.rs", "fix the bug").ref_hash(), moved.ref_hash());
+    }
+
+    #[test]
+    fn test_ref_hash_ignores_annotations() {
+        // Priority, tags, metadata, description never affect the ref.
+        let mut bare = ref_todo("src/main.rs", "fix the bug");
+        bare.priority = None;
+        bare.tags.clear();
+        bare.metadata = Metadata::new();
+        bare.description = None;
+        assert_eq!(ref_todo("src/main.rs", "fix the bug").ref_hash(), bare.ref_hash());
+    }
+
+    #[test]
+    fn test_ref_hash_changes_with_title_and_path() {
+        let base = ref_todo("src/main.rs", "fix the bug").ref_hash();
+        assert_ne!(base, ref_todo("src/main.rs", "fix the other bug").ref_hash());
+        assert_ne!(base, ref_todo("src/lib.rs", "fix the bug").ref_hash());
+    }
+
+    #[test]
+    fn test_ref_hash_normalizes_dot_prefix() {
+        assert_eq!(
+            ref_todo("./src/main.rs", "fix the bug").ref_hash(),
+            ref_todo("src/main.rs", "fix the bug").ref_hash()
+        );
+    }
+
+    #[test]
+    fn test_display_ref() {
+        let todo = ref_todo("src/main.rs", "fix the bug");
+        assert_eq!(todo.display_ref(16).len(), 16);
+        assert_eq!(todo.display_ref(6).len(), 6);
+        assert!(todo.display_ref(16).starts_with(&todo.display_ref(6)));
+        assert_eq!(todo.display_ref(99).len(), 16); // clamped to full length
+    }
+
+    #[test]
+    fn test_unique_ref_prefix_len() {
+        let h = |s: &str| u64::from_str_radix(s, 16).unwrap();
+        // Distinct immediately: a single char suffices.
+        assert_eq!(unique_ref_prefix_len(&[h("a000000000000000"), h("b000000000000000")]), 1);
+        // Shared prefix: extend past it.
+        assert_eq!(unique_ref_prefix_len(&[h("abcdef0000000000"), h("abcdef1000000000")]), 7);
+        // Full collision: full length.
+        assert_eq!(unique_ref_prefix_len(&[h("abcdef1000000000"), h("abcdef1000000000")]), 16);
+        // Empty and singleton inputs need just one char.
+        assert_eq!(unique_ref_prefix_len(&[]), 1);
+        assert_eq!(unique_ref_prefix_len(&[h("a000000000000000")]), 1);
+    }
+
+    #[test]
+    fn test_ref_prefix_len_applies_min() {
+        let todos: Todos = vec![
+            ref_todo("src/main.rs", "fix the bug"),
+            ref_todo("src/lib.rs", "fix the bug"),
+        ]
+        .into();
+        // Unique prefix is 1, but the display floor wins...
+        assert_eq!(todos.ref_prefix_len(6), 6);
+        // ...clamped to full hash length.
+        assert_eq!(todos.ref_prefix_len(99), 16);
+    }
 
     #[test]
     fn test_todos() {
