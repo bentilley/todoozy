@@ -36,6 +36,27 @@ impl FileSystemProvider {
         Ok(todos.into())
     }
 
+    // TODO (C) Is there a way to implement this more like a go channel +async-refactor
+    //
+    // i.e. can we return a stream of todos as they're found, rather than having the caller pass
+    // a callback? I'm not too confident that this would be strictly better, or just more resemble
+    // code that I'm more familiar with...
+    /// Stream todos to `on_todo` as they're found (order unspecified).
+    pub fn scan_streaming(&self, on_todo: impl Fn(Todo) + Send + Sync) -> Result<()> {
+        let walk = Walk::new(&WalkConfig::new(".", Some(&self.exclude)));
+        walk.run(|| {
+            let on_todo = &on_todo;
+            move |path: &std::path::Path| {
+                if let Ok(todos) = self.parse_file(path) {
+                    for todo in todos {
+                        on_todo(todo);
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub fn parse_file(&self, file_path: &std::path::Path) -> Result<Vec<Todo>> {
         let file_type = file_path.get_filetype().ok_or("Invalid file type")?;
         let file_name = file_path.to_str().ok_or("Invalid file path")?;

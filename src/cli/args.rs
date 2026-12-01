@@ -122,6 +122,8 @@ pub struct TuiOptions {
     pub exclude: Vec<String>,
     pub filter: Override<Box<dyn filter::Filter>>,
     pub sorter: Override<Box<dyn sort::Sorter>>,
+    /// Also scan VCS history (includes completed todos, with dates).
+    pub all: bool,
 }
 
 impl TuiOptions {
@@ -130,6 +132,7 @@ impl TuiOptions {
             exclude: Vec::new(),
             filter: Override::NotSet,
             sorter: Override::NotSet,
+            all: false,
         }
     }
 
@@ -160,6 +163,7 @@ fn parse_tui_args(mut parser: lexopt::Parser) -> error::Result<Mode> {
             //
             // Unsure if we need exclude atm, now that the todo comment parsing logic is tighter.
             // Needs more data from use in the field!
+            Short('a') | Long("all") => args.all = true,
             Short('E') | Long("exclude") => {
                 let e: String = parser.value()?.parse()?;
                 args.exclude

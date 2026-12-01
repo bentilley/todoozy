@@ -2,6 +2,10 @@ use std::cell::RefCell;
 use std::io;
 use std::io::stdout;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use super::pipeline;
 
 use ratatui::{
     backend::Backend,
@@ -49,7 +53,14 @@ impl TodoList {
         let mut items: Vec<TodoItem> = todo_view
             .into_iter()
             .filter(|t| filter.filter(&t.borrow()))
-            .map(|todo| TodoItem::new(Status::Todo, todo))
+            .map(|todo| {
+                let status = if todo.borrow().completion_date.is_some() {
+                    Status::Completed
+                } else {
+                    Status::Todo
+                };
+                TodoItem::new(status, todo)
+            })
             .collect();
 
         items.sort_unstable_by(|a, b| sorter.compare(&a.todo.borrow(), &b.todo.borrow()));
@@ -95,7 +106,6 @@ impl TodoItem {
 }
 
 use crate::cli::config::Config;
-use crate::cli::tdz::Tdz;
 
 /// This struct holds the current state of the app. In particular, it has the `todo_list` field
 /// which is a wrapper around `ListState`. Keeping track of the state lets us render the
@@ -121,39 +131,30 @@ pub struct App {
     input_for: Option<InputFor>,
     message: Option<String>,
 
-    tdz: Tdz,
+    /// Background loading pipeline (see `pipeline.rs`).
+    pipeline_rx: std::sync::mpsc::Receiver<pipeline::PipelineMsg>,
+    /// Bumped on refresh; stale pipeline workers check it and wind down.
+    generation: Arc<AtomicU64>,
+    scanning: bool,
+    todo_token: String,
+    exclude: Vec<String>,
+    include_vcs: bool,
 }
 
-// TODO (B) Progressive TUI load with background tracing +tui +vcs +hash-refactor
-//
-// Replace this synchronous load with a staged pipeline so the TUI is
-// interactive immediately and enriches itself in the background:
-//
-//   1. Open the TUI instantly, kicking off the filesystem scan on a worker
-//      thread (plus a parallel VCS history scan, only if requested).
-//   2. Stream todos into the list as the scanner finds them (channel +
-//      non-blocking event poll in `run`, which currently blocks on
-//      `event::read()`).
-//   3. Once an fs todo lands, queue it for background `trace_todo` to
-//      hydrate created_at/completed_at for display. Todos from the VCS scan
-//      already carry this info; only fs todos need tracing. Trace work
-//      should be cancellable/deprioritised on refresh and parallelisable
-//      (rayon is already a dep).
-//
-// Open questions: how dates render while pending (placeholder vs. blank),
-// and whether trace results should re-sort/re-filter the list or only
-// update the selected item's detail pane.
 impl App {
-    pub fn new(config: Config) -> Result<Self, Box<dyn std::error::Error>> {
-        // Start up admin
-        let tdz = Tdz::open(&config)?;
+    pub fn new(config: Config, include_vcs: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        // Kick off the background loading pipeline; the TUI is interactive
+        // immediately and todos stream in as they're found (see
+        // `pipeline.rs`). Dates for fs todos hydrate via background tracing.
+        let generation = Arc::new(AtomicU64::new(0));
+        let pipeline_rx = pipeline::start(
+            config.get_todo_token(),
+            config.exclude.clone(),
+            include_vcs,
+            Arc::clone(&generation),
+        );
 
-        let todos = tdz.get_current_todos().unwrap();
-
-        let todo_view: Vec<Rc<RefCell<Todo>>> = todos
-            .into_iter()
-            .map(|t| Rc::new(RefCell::new(t)))
-            .collect();
+        let todo_view: Vec<Rc<RefCell<Todo>>> = Vec::new();
 
         let filter = config
             .filter
@@ -173,8 +174,13 @@ impl App {
             sorter,
             input: None,
             input_for: None,
-            message: None,
-            tdz,
+            message: Some("Scanning todos…".to_string()),
+            pipeline_rx,
+            generation,
+            scanning: true,
+            todo_token: config.get_todo_token(),
+            exclude: config.exclude.clone(),
+            include_vcs,
         };
 
         app.todo_list = TodoList::new(app.todo_view.clone(), &app.filter, &app.sorter);
@@ -184,15 +190,120 @@ impl App {
 
     pub fn run(&mut self, mut terminal: Terminal<impl Backend>) -> io::Result<()> {
         while !self.should_exit {
+            self.drain_pipeline();
             terminal.draw(|f| {
                 f.render_widget(&mut *self, f.area());
                 self.set_cursor_position(f);
             })?;
-            if let Event::Key(key) = event::read()? {
-                self.handle_key(key, &mut terminal);
-            };
+            if event::poll(std::time::Duration::from_millis(100))? {
+                if let Event::Key(key) = event::read()? {
+                    self.handle_key(key, &mut terminal);
+                };
+            }
         }
         Ok(())
+    }
+
+    /// Apply pending pipeline messages. Only membership changes rebuild
+    /// the list (preserving the selected todo): date hydration mutates the
+    /// todo in place, avoiding visible reshuffling while the sort includes
+    /// dates.
+    fn drain_pipeline(&mut self) {
+        let msgs: Vec<pipeline::PipelineMsg> = self.pipeline_rx.try_iter().collect();
+        if msgs.is_empty() {
+            return;
+        }
+        let mut membership_changed = false;
+        for msg in msgs {
+            if matches!(
+                msg,
+                pipeline::PipelineMsg::FsTodo(_) | pipeline::PipelineMsg::VcsTodos(_)
+            ) {
+                membership_changed = true;
+            }
+            self.apply_pipeline_msg(msg);
+        }
+        if membership_changed {
+            let selected_key = self.selected_key();
+            self.todo_list = TodoList::new(self.todo_view.clone(), &self.filter, &self.sorter);
+            self.restore_selection(selected_key);
+        }
+    }
+
+    fn apply_pipeline_msg(&mut self, msg: pipeline::PipelineMsg) {
+        use pipeline::PipelineMsg::*;
+        match msg {
+            FsTodo(todo) => self.todo_view.push(Rc::new(RefCell::new(todo))),
+            FsScanDone => {
+                self.scanning = false;
+                self.message = None;
+            }
+            VcsTodos(todos) => {
+                // Merge history todos (committed + completed), skipping any
+                // already found by the fs scan (the worktree version wins).
+                // Keys are normalized: fs paths are `./`-prefixed while VCS
+                // paths are repo-relative.
+                let existing: std::collections::HashSet<pipeline::TodoKey> = self
+                    .todo_view
+                    .iter()
+                    .filter_map(|cell| pipeline::todo_key(&cell.borrow()))
+                    .map(|(p, l)| (todoozy::todo::normalize_ref_path(&p), l))
+                    .collect();
+                for todo in todos {
+                    match pipeline::todo_key(&todo) {
+                        Some((p, l))
+                            if existing.contains(&(todoozy::todo::normalize_ref_path(&p), l)) =>
+                        {
+                            // The fs scan already found this todo; worktree wins.
+                            // Take the VCS dates though, in case tracing hasn't.
+                            if let Some(cell) = self.todo_view.iter().find(|cell| {
+                                pipeline::todo_key(&cell.borrow())
+                                    .map(|(cp, cl)| {
+                                        (todoozy::todo::normalize_ref_path(&cp), cl)
+                                            == (todoozy::todo::normalize_ref_path(&p), l)
+                                    })
+                                    .unwrap_or(false)
+                            }) {
+                                let mut t = cell.borrow_mut();
+                                if t.creation_date.is_none() {
+                                    t.creation_date = todo.creation_date;
+                                }
+                            }
+                        }
+                        _ => self.todo_view.push(Rc::new(RefCell::new(todo))),
+                    }
+                }
+            }
+            Traced { key, creation } => {
+                if let Some(creation) = creation {
+                    for cell in &self.todo_view {
+                        let mut todo = cell.borrow_mut();
+                        if pipeline::todo_key(&todo).as_ref() == Some(&key)
+                            && todo.creation_date.is_none()
+                        {
+                            todo.creation_date = Some(creation);
+                            break;
+                        }
+                    }
+                }
+            }
+            Error(e) => self.message = Some(e),
+        }
+    }
+
+    fn selected_key(&self) -> Option<pipeline::TodoKey> {
+        self.todo_list
+            .selected()
+            .and_then(|item| pipeline::todo_key(&item.todo.borrow()))
+    }
+
+    fn restore_selection(&mut self, key: Option<pipeline::TodoKey>) {
+        let Some(key) = key else { return };
+        if let Some(idx) = self.todo_list.items.iter().position(|item| {
+            pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key)
+        }) {
+            self.todo_list.state.select(Some(idx));
+        }
     }
 
     fn set_cursor_position(&mut self, frame: &mut Frame) {
@@ -358,12 +469,19 @@ impl App {
     }
 
     fn refresh_todos(&mut self) {
-        let todo_data = self.tdz.get_current_todos().unwrap();
-        self.todo_view = todo_data
-            .into_iter()
-            .map(|t| Rc::new(RefCell::new(t)))
-            .collect();
-        self.todo_list = TodoList::new(self.todo_view.clone(), &self.filter, &self.sorter);
+        // Abandon the current pipeline (its workers check `generation` and
+        // wind down) and rescan from scratch.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.todo_view.clear();
+        self.todo_list = TodoList::default();
+        self.scanning = true;
+        self.message = Some("Scanning todos…".to_string());
+        self.pipeline_rx = pipeline::start(
+            self.todo_token.clone(),
+            self.exclude.clone(),
+            self.include_vcs,
+            Arc::clone(&self.generation),
+        );
     }
 
     fn remove_selected(&mut self) {
@@ -536,6 +654,13 @@ impl App {
             ));
         }
 
+        if let Some(completion_date) = todo.borrow().completion_date {
+            text.push_line(Line::styled(
+                format!("completion_date: {}", completion_date),
+                Style::new().fg(Color::Red),
+            ));
+        }
+
         text.push_line("\n");
 
         if !todo.borrow().metadata.is_empty() {
@@ -605,7 +730,13 @@ impl App {
             // Currently, we just have a list, and when you complete stuff it disappears, which
             // feels like it might not be the most satisfying experience (although it has been
             // motivating me for a few weeks now on this project).
-            Span::styled("[ ] ", Style::new().fg(Color::Red)),
+            Span::styled(
+                match todo_item.status {
+                    Status::Completed => "[x] ",
+                    Status::Todo => "[ ] ",
+                },
+                Style::new().fg(Color::Red),
+            ),
             Span::styled(format!("{} ", location), Style::new().fg(Color::Blue)),
             Span::styled(
                 format!("({}) ", todo_item.todo.borrow().priority.unwrap_or('Z')),

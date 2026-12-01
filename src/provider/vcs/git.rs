@@ -197,9 +197,8 @@ impl GitBackend {
                         Ok(todo) => todo,
                         Err(_) => return true, // Skip
                     };
-                    // Events are keyed by the todo's ref (path + title).
-                    // Note: a title edit within one commit looks like a
-                    // removal + a new todo here; accepted (heuristic
+                    // Events are keyed by the todo's ref (path + title). Note: a title edit within
+                    // one commit looks like a removal + a new todo here; accepted (heuristic
                     // identity - trace follows the truth via blame).
                     todo.location.file_path = Some(file_path_name.clone().into());
                     let ref_hash = todo.ref_hash();
@@ -211,7 +210,13 @@ impl GitBackend {
                                 // Add + Remove => Move
                                 line_changes.insert(ref_hash, Update(oid, file_path_name));
                             }
-                            _ => eprintln!("Multiple Events for commit {:?}", &commit), // Same kind seen twice, keep existing
+                            // Same kind seen twice: keep the existing event. (No logging here
+                            // - background TUI workers must never write to the terminal.)
+                            // TODO (C) Consider ways to surface these errors to the user +errors
+                            //
+                            // We can't log to the terminal as that messes up the CLI output, and
+                            // especially the TUI, but don't want to just ignore these
+                            _ => {}
                         },
                         None => {
                             line_changes.insert(ref_hash, status);

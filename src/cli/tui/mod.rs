@@ -1,6 +1,7 @@
 pub mod app;
 mod input;
 mod display;
+mod pipeline;
 
 use std::error;
 use std::{io, io::stdout};
@@ -41,11 +42,14 @@ fn restore_terminal() -> io::Result<()> {
     disable_raw_mode()
 }
 
-pub fn run(config: crate::cli::config::Config) -> Result<(), Box<dyn error::Error>> {
+pub fn run(
+    config: crate::cli::config::Config,
+    include_vcs: bool,
+) -> Result<(), Box<dyn error::Error>> {
     init_error_hooks()?;
     let terminal = init_terminal()?;
 
-    let mut app = app::App::new(config)?;
+    let mut app = app::App::new(config, include_vcs)?;
     app.run(terminal)?;
 
     restore_terminal()?;
