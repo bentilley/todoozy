@@ -25,34 +25,46 @@ Options:
 "#;
 
 pub struct TodoTraceOptions {
-    pub id: crate::cli::tdz::TodoID,
+    pub addr: todoozy::todo::address::Address,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
-    let mut id: Option<crate::cli::tdz::TodoID> = None;
+    let mut addr: Option<todoozy::todo::address::Address> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
             Long("help") => return Ok(Mode::Help(USAGE)),
-            Value(val) if id.is_none() => {
-                id = Some(val.parse()?);
+            Value(val) if addr.is_none() => {
+                addr = Some(val.parse()?);
             }
             _ => return Err(arg.unexpected().into()),
         }
     }
 
-    let id = id.ok_or_else(|| error::Error::from("missing ID argument"))?;
+    let addr = addr.ok_or_else(|| error::Error::from("missing ADDRESS argument"))?;
 
     Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(
-        TodoTraceOptions { id },
+        TodoTraceOptions { addr },
     ))))
 }
 
 pub fn trace(conf: &config::Config, opts: &TodoTraceOptions) -> error::Result<ExitCode> {
     let tdz = crate::cli::tdz::Tdz::open(conf)?;
-    let (todo, history) = tdz.trace_todo(&opts.id)?;
+
+    if let todoozy::todo::address::Address::TagGroup(_) = &opts.addr {
+        return Err("cannot trace a tag group; address a single todo by ref or path:line".into());
+    }
+
+    let matches = tdz.find(&opts.addr)?;
+    let (todo, warning) = crate::cli::address::resolve_for_read(&opts.addr, matches)?
+        .ok_or_else(|| format!("Todo '{}' not found", &opts.addr))?;
+    if let Some(warning) = warning {
+        eprintln!("Warning: {}", warning);
+    }
+
+    let history = tdz.trace(&todo)?;
     print_raw(&todo, &history);
     Ok(ExitCode::SUCCESS)
 }

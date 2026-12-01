@@ -55,20 +55,6 @@ impl FileSystemProvider {
             })
             .collect())
     }
-
-    /// First todo whose ref matches the given hex prefix.
-    ///
-    /// Collision policy (identical titles in one file): returns the first
-    /// match; callers warn on ambiguity. Mutating commands must check for
-    /// multiple matches and refuse, suggesting `path:line` addressing.
-    pub fn get_todo_from_hash(&self, hash: &str) -> Result<Option<Todo>> {
-        let todos = self.get_todos()?;
-        let matches = todos.by_ref_prefix(hash);
-        if matches.len() > 1 {
-            return Err(format!("Multiple todos found for hash: {}", hash).into());
-        }
-        Ok(matches.into_iter().next().cloned())
-    }
 }
 
 impl Provider for FileSystemProvider {

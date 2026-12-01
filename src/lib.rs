@@ -8,4 +8,4 @@ pub mod todo;
 pub mod testutils;
 
 pub use fs::{FileType, FileTypeAwarePath};
-pub use todo::{parser::TodoParser, Todo, Todos};
+pub use todo::{address, parser::TodoParser, Todo, Todos};

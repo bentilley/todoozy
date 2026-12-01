@@ -1,3 +1,4 @@
+pub mod address;
 pub mod editor;
 pub mod error;
 pub mod filter;
