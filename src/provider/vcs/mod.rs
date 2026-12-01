@@ -54,6 +54,10 @@ pub trait VcsBackend: Send {
     /// Commit the currently staged index contents on top of HEAD.
     fn commit(&mut self, message: &str) -> Result<()>;
 
+    /// Stage exactly the removal of a todo's comment lines into the index,
+    /// leaving all other worktree and index changes untouched.
+    fn stage_todo_removal(&mut self, todo: &Todo) -> Result<()>;
+
     // fn get_all_todos_for_version(&self, version: String) -> Result<Todos>;
     // fn hydrate_todo(&self, todo: &mut Todo) -> Result<()>;
     // fn hydrate_todos(&self, todos: &mut [&mut Todo]) -> Result<()>;

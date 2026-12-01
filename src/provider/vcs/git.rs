@@ -7,10 +7,11 @@ use super::{
 use crate::fs::{FileType, FileTypeAwarePath};
 use crate::todo::{parser::TodoParser, Todo, Todos};
 use chrono::{DateTime, TimeZone, Utc};
-use git2::{BlameOptions, Commit, DiffOptions, Oid, Repository};
+use git2::{ApplyLocation, BlameOptions, Commit, Diff, DiffOptions, Oid, Repository};
 use itertools::Itertools;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Metadata extracted from a commit.
@@ -376,6 +377,133 @@ impl GitBackend {
         Ok(todos.into_values().collect::<Vec<_>>().into())
     }
 
+    /// Build a synthetic unified-diff patch that stages exactly the removal
+    /// of the TODO comment spanning `[start_line, end_line]` (1-based,
+    /// inclusive, in the worktree file as it was before removal).
+    ///
+    /// The patch is built from the index→worktree diff: deletion lines whose
+    /// worktree position falls in the range are included verbatim, plus one
+    /// context line on each side. All other changes — unstaged WIP anywhere
+    /// in the file — are ignored, so applying the patch to the index stages
+    /// exactly the todo removal.
+    fn build_todo_removal_patch(
+        &self,
+        diff: &Diff<'_>,
+        start_line: u32,
+        end_line: u32,
+    ) -> Result<Vec<u8>> {
+        let mut patch: Vec<u8> = Vec::new();
+        let mut lines: Vec<u8> = Vec::new();
+
+        let mut num_context: u32 = 0;
+        let mut num_deletions: u32 = 0;
+        // Additions seen so far in the diff. A deletion line only carries an
+        // index (old-file) line number; index number plus this shift gives
+        // its position in worktree numbering, which is what `[start_line,
+        // end_line]` uses (the todo's lines were numbered before removal).
+        let mut worktree_shift: u32 = 0;
+        // Old-file position where the synthetic hunk starts.
+        let mut hunk_start: u32 = end_line;
+
+        diff.foreach(
+            &mut |delta, _| {
+                let index_file = delta.old_file();
+                let workdir_file = delta.new_file();
+
+                let index_path = match index_file.path() {
+                    Some(p) => p.display().to_string(),
+                    None => return false,
+                };
+                let workdir_path = match workdir_file.path() {
+                    Some(p) => p.display().to_string(),
+                    None => return false,
+                };
+
+                let index_oid = index_file.id().to_string();
+                let workdir_oid = workdir_file.id().to_string();
+                let mode = u32::from(workdir_file.mode());
+
+                write!(
+                    &mut patch,
+                    "diff --git i/{} w/{}\nindex {}..{} {:o}\n--- i/{}\n+++ w/{}\n",
+                    index_path,
+                    workdir_path,
+                    &index_oid[..7],
+                    &workdir_oid[..7],
+                    mode,
+                    index_path,
+                    workdir_path,
+                )
+                .unwrap();
+
+                true
+            },
+            None,
+            None,
+            Some(&mut |_delta, _hunk, line| {
+                use git2::DiffLineType::*;
+                match line.origin_value() {
+                    Addition => {
+                        worktree_shift += 1;
+                    }
+                    Deletion => {
+                        let old_lineno = line.old_lineno().unwrap();
+                        let worktree_pos = old_lineno + worktree_shift;
+                        if worktree_pos >= start_line && worktree_pos <= end_line {
+                            if old_lineno < hunk_start {
+                                hunk_start = old_lineno;
+                            }
+                            num_deletions += 1;
+                            lines.push(b'-');
+                            lines.extend_from_slice(line.content());
+                        }
+                    }
+                    Context => {
+                        // Context lines already carry worktree numbering in
+                        // new_lineno.
+                        let new_lineno = line.new_lineno().unwrap();
+                        if new_lineno >= start_line.saturating_sub(1)
+                            && new_lineno <= end_line + 1
+                        {
+                            let old_lineno = line.old_lineno().unwrap();
+                            if old_lineno < hunk_start {
+                                hunk_start = old_lineno;
+                            }
+                            num_context += 1;
+                            lines.push(b' ');
+                            lines.extend_from_slice(line.content());
+                        }
+                    }
+                    _ => {}
+                }
+
+                true
+            }),
+        )?;
+
+        if num_deletions == 0 {
+            return Err(Error::Custom(format!(
+                "TODO at lines {start_line}-{end_line} not found in unstaged changes; \
+                 it may already be committed, or the removal was staged elsewhere"
+            )));
+        }
+
+        // Single hunk applied to the index: the new-file start matches the
+        // old-file start because nothing before the hunk shifts line numbers
+        // in the index version.
+        writeln!(
+            &mut patch,
+            "@@ -{0},{1} +{0},{2} @@",
+            hunk_start,
+            num_deletions + num_context,
+            num_context,
+        )
+        .unwrap();
+        patch.extend(lines);
+
+        Ok(patch)
+    }
+
     /// Parse all TODOs from `rel_path` as it exists in `commit`.
     ///
     /// Returns an empty `Vec` if the file does not exist in `commit` (e.g. it
@@ -628,11 +756,55 @@ impl VcsBackend for GitBackend {
 
         Ok(())
     }
+
+    fn stage_todo_removal(&mut self, todo: &Todo) -> Result<()> {
+        let file_path = todo
+            .location
+            .file_path
+            .as_ref()
+            .ok_or_else(|| Error::Custom("todo has no file path".to_string()))?;
+        let diff_path = self.to_repo_relative_path(file_path)?;
+
+        // The index is committed as-is, so refuse if unrelated changes are
+        // already staged: the completion commit would sweep them in.
+        // (Passing None for the tree would diff against the *empty* tree.)
+        let head_tree = self.repo.head()?.peel_to_commit()?.tree()?;
+        let staged = self.repo.diff_tree_to_index(Some(&head_tree), None, None)?;
+        if staged.deltas().count() > 0 {
+            return Err(Error::Custom(
+                "other changes are already staged; commit or unstage them \
+                 before committing a todo completion"
+                    .to_string(),
+            ));
+        }
+
+        let diff_spec = diff_path
+            .to_str()
+            .ok_or_else(|| Error::Custom("todo file path is not valid UTF-8".to_string()))?;
+        let mut diff_opts = DiffOptions::new();
+        diff_opts.pathspec(diff_spec);
+        let workdir_diff = self
+            .repo
+            .diff_index_to_workdir(None, Some(&mut diff_opts))?;
+
+        let patch = self.build_todo_removal_patch(
+            &workdir_diff,
+            todo.location.start_line_num as u32,
+            todo.location.end_line_num as u32,
+        )?;
+        let synthetic_diff = Diff::from_buffer(&patch)?;
+        self.repo
+            .apply(&synthetic_diff, ApplyLocation::Index, None)?;
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::FileSystemProvider;
+    use crate::todo::{Location, TodoInfo};
     use std::fs;
     use std::process::Command;
     use tempfile::TempDir;
@@ -721,7 +893,96 @@ mod tests {
     }
 
     /// Returns the content of a file as it exists in the HEAD commit tree.
+    fn head_file_content(dir: &Path, filename: &str) -> String {
+        let repo = Repository::open(dir).expect("failed to open repo");
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let entry = head.tree().unwrap().get_path(Path::new(filename)).unwrap();
+        let blob = entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
+        String::from_utf8_lossy(blob.content()).to_string()
+    }
+
     /// Returns the lines added (+) and removed (-) by the HEAD commit vs its parent.
+    fn head_commit_diff(dir: &Path) -> (Vec<String>, Vec<String>) {
+        let repo = Repository::open(dir).expect("failed to open repo");
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let parent = head.parent(0).unwrap();
+        let diff = repo
+            .diff_tree_to_tree(
+                Some(&parent.tree().unwrap()),
+                Some(&head.tree().unwrap()),
+                None,
+            )
+            .unwrap();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        diff.foreach(
+            &mut |_, _| true,
+            None,
+            None,
+            Some(&mut |_, _, line| {
+                let s = String::from_utf8_lossy(line.content())
+                    .trim_end()
+                    .to_string();
+                match line.origin() {
+                    '+' => added.push(s),
+                    '-' => removed.push(s),
+                    _ => {}
+                }
+                true
+            }),
+        )
+        .unwrap();
+        (added, removed)
+    }
+
+    /// Returns the lines added (+) and removed (-) between the HEAD tree and
+    /// the current workdir — i.e. what is still uncommitted.
+    fn workdir_diff_vs_head(dir: &Path) -> (Vec<String>, Vec<String>) {
+        let repo = Repository::open(dir).expect("failed to open repo");
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let diff = repo
+            .diff_tree_to_workdir(Some(&head.tree().unwrap()), None)
+            .unwrap();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        diff.foreach(
+            &mut |_, _| true,
+            None,
+            None,
+            Some(&mut |_, _, line| {
+                let s = String::from_utf8_lossy(line.content())
+                    .trim_end()
+                    .to_string();
+                match line.origin_value() {
+                    git2::DiffLineType::Addition => added.push(s),
+                    git2::DiffLineType::Deletion => removed.push(s),
+                    _ => {}
+                }
+                true
+            }),
+        )
+        .unwrap();
+        (added, removed)
+    }
+
+    /// Stages every change in the workdir (simulating `git add .`).
+    fn stage_all(dir: &Path) {
+        let repo = Repository::open(dir).expect("failed to open repo");
+        let mut index = repo.index().expect("failed to get index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("failed to add files to index");
+        index.write().expect("failed to write index");
+    }
+
+    /// Parses the first todo from a worktree file (its location carries
+    /// worktree line numbers, as in the real `done` flow).
+    fn parse_todo(file: &Path) -> Todo {
+        let fsp = FileSystemProvider::new("TODO", Vec::new());
+        let todos = fsp.parse_file(file).expect("failed to parse file");
+        todos.into_iter().next().expect("should have a todo")
+    }
+
     /// Find a todo by a fragment of its title (fixture titles carry their
     /// legacy `#N` prefixes, which keep them distinctive across commits).
     fn get_by_title<'a>(todos: &'a Todos, fragment: &str) -> Option<&'a Todo> {
@@ -733,6 +994,191 @@ mod tests {
         let dir = TempDir::new().expect("failed to create temp dir");
         let result = GitBackend::new(dir.path(), "TODO", None);
         assert!(matches!(result, Err(Error::NotARepository)));
+    }
+
+    // ====== stage_todo_removal tests ======
+
+    #[test]
+    fn test_remove_todo_single_line_stages_only_the_todo() {
+        let dir = create_test_repo();
+        commit_file(
+            dir.path(),
+            "main.rs",
+            "fn main() {}\n// TODO Fix bug\nfn last() {}\n",
+            "Initial",
+        );
+
+        // Worktree: the todo still present, plus unrelated WIP appended.
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() {}\n// TODO Fix bug\nfn last() {}\nfn wip() {}\n",
+        )
+        .unwrap();
+
+        let todo = parse_todo(&dir.path().join("main.rs"));
+        todo.remove().expect("failed to remove todo from worktree");
+
+        let mut backend =
+            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        backend
+            .stage_todo_removal(&todo)
+            .expect("stage_todo_removal failed");
+        backend.commit("Complete todo: Fix bug").expect("commit failed");
+
+        let (added, removed) = head_commit_diff(dir.path());
+        assert_eq!(
+            removed,
+            vec!["// TODO Fix bug"],
+            "only the TODO line should be removed"
+        );
+        assert!(added.is_empty(), "nothing should be added");
+
+        // The unrelated WIP stays out of the commit and unstaged.
+        assert!(
+            !head_file_content(dir.path(), "main.rs").contains("fn wip"),
+            "WIP should not be committed"
+        );
+        let (wip_added, wip_removed) = workdir_diff_vs_head(dir.path());
+        assert_eq!(wip_added, vec!["fn wip() {}"], "WIP should remain uncommitted");
+        assert!(wip_removed.is_empty());
+    }
+
+    #[test]
+    fn test_remove_todo_multiline_stages_entire_comment_block() {
+        let dir = create_test_repo();
+        commit_file(
+            dir.path(),
+            "main.rs",
+            "fn main() {}\n// TODO Fix bug\n// Detail line 1\n// Detail line 2\nfn last() {}\n",
+            "Initial",
+        );
+
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() {}\n// TODO Fix bug\n// Detail line 1\n// Detail line 2\nfn last() {}\nfn wip() {}\n",
+        )
+        .unwrap();
+
+        let todo = parse_todo(&dir.path().join("main.rs"));
+        todo.remove().expect("failed to remove todo from worktree");
+
+        let mut backend =
+            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        backend
+            .stage_todo_removal(&todo)
+            .expect("stage_todo_removal failed");
+        backend.commit("Complete todo: Fix bug").expect("commit failed");
+
+        let (added, removed) = head_commit_diff(dir.path());
+        assert_eq!(
+            removed,
+            vec!["// TODO Fix bug", "// Detail line 1", "// Detail line 2"],
+            "all three comment lines should be staged for removal"
+        );
+        assert!(added.is_empty());
+        assert!(
+            !head_file_content(dir.path(), "main.rs").contains("fn wip"),
+            "WIP should not be committed"
+        );
+    }
+
+    #[test]
+    fn test_remove_todo_with_preceding_unstaged_additions() {
+        let dir = create_test_repo();
+        commit_file(
+            dir.path(),
+            "main.rs",
+            "fn a() {}\nfn b() {}\n// TODO Fix bug\nfn c() {}\n",
+            "Initial",
+        );
+
+        // Worktree: WIP inserted above the todo (shifting its worktree line
+        // number relative to the index) and WIP appended below.
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn a() {}\nfn wip() {}\nfn b() {}\n// TODO Fix bug\nfn c() {}\nfn wip2() {}\n",
+        )
+        .unwrap();
+
+        let todo = parse_todo(&dir.path().join("main.rs"));
+        assert_eq!(todo.location.start_line_num, 4);
+        todo.remove().expect("failed to remove todo from worktree");
+
+        let mut backend =
+            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        backend
+            .stage_todo_removal(&todo)
+            .expect("stage_todo_removal failed");
+        backend.commit("Complete todo: Fix bug").expect("commit failed");
+
+        let (added, removed) = head_commit_diff(dir.path());
+        assert_eq!(removed, vec!["// TODO Fix bug"]);
+        assert!(added.is_empty());
+
+        // Both WIP insertions stay uncommitted.
+        let (wip_added, _) = workdir_diff_vs_head(dir.path());
+        assert_eq!(
+            wip_added,
+            vec!["fn wip() {}", "fn wip2() {}"],
+            "WIP around the todo should remain uncommitted"
+        );
+    }
+
+    #[test]
+    fn test_remove_todo_errors_when_todo_still_in_worktree() {
+        let dir = create_test_repo();
+        commit_file(
+            dir.path(),
+            "main.rs",
+            "fn main() {}\n// TODO Fix bug\n",
+            "Initial",
+        );
+
+        // Worktree unchanged: no removal in the index→worktree diff to stage.
+        let todo = parse_todo(&dir.path().join("main.rs"));
+        let mut backend =
+            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        assert!(
+            backend.stage_todo_removal(&todo).is_err(),
+            "should return Err when the todo's lines were not removed from the worktree"
+        );
+    }
+
+    #[test]
+    fn test_remove_todo_refuses_with_other_staged_changes() {
+        let dir = create_test_repo();
+        commit_file(
+            dir.path(),
+            "main.rs",
+            "fn main() {}\n// TODO Fix bug\n",
+            "Initial",
+        );
+
+        // Worktree: todo removed by hand, then everything staged (including
+        // an unrelated new file).
+        fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+        fs::write(dir.path().join("other.rs"), "fn other() {}\n").unwrap();
+        stage_all(dir.path());
+
+        // No todo in the worktree anymore; simulate the removal record the
+        // done flow would use by pointing at the file's former todo location.
+        let todo = Todo::new(
+            TodoInfo::default(),
+            Location::new(Some(dir.path().join("main.rs")), 2, 2),
+        );
+
+        let head_before = head_sha(dir.path());
+        let mut backend =
+            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        assert!(
+            backend.stage_todo_removal(&todo).is_err(),
+            "should return Err when unrelated changes are already staged"
+        );
+        assert_eq!(
+            head_sha(dir.path()),
+            head_before,
+            "HEAD should be untouched when staging is refused"
+        );
     }
 
     #[test]

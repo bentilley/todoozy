@@ -113,6 +113,28 @@ impl Tdz {
         Ok(todos.into_iter().filter(|t| t.has_tag(tag)).collect())
     }
 
+    /// Stage exactly the removal of a todo's comment lines into the index.
+    ///
+    /// Uses a synthetic patch covering only the todo's lines, so unrelated
+    /// worktree changes (even in the same file) stay unstaged and out of the
+    /// completion commit.
+    pub fn stage_todo_removal(&mut self, todo: &Todo) -> Result<()> {
+        let vcs = self
+            .vcs
+            .as_mut()
+            .ok_or("todo commit requires a git repository")?;
+        Ok(vcs.stage_todo_removal(todo)?)
+    }
+
+    /// Commit the currently staged index contents on top of HEAD.
+    pub fn commit(&mut self, message: &str) -> Result<()> {
+        let vcs = self
+            .vcs
+            .as_mut()
+            .ok_or("todo commit requires a git repository")?;
+        Ok(vcs.commit(message)?)
+    }
+
     /// Trace a todo's history through the VCS (blame-driven).
     pub fn trace(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
         let vcs = self

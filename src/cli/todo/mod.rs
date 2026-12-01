@@ -1,3 +1,4 @@
+pub mod done;
 pub mod edit;
 pub mod get;
 pub mod list;
@@ -15,6 +16,7 @@ Commands:
     list      List todos in compact table format
     get       Show full details for a specific todo
     edit      Open todo in $EDITOR at its file location
+    done      Mark a todo as done (remove its comment, optionally --commit)
     remove    Delete a todo comment from its source file
     trace     Show the commit history of a todo
 
@@ -28,10 +30,12 @@ pub enum TodoCommand {
     List(list::TodoListOptions),
     Get(get::TodoGetOptions),
     Edit(edit::TodoEditOptions),
+    Done(done::TodoDoneOptions),
     Remove(remove::TodoRemoveOptions),
     Trace(trace::TodoTraceOptions),
 }
 
+pub use done::done;
 pub use edit::edit;
 pub use get::get;
 pub use list::list;
@@ -45,6 +49,7 @@ pub fn parse_cmd(mut parser: lexopt::Parser) -> error::Result<Mode> {
         Some(Value(val)) if val == "list" => list::parse_opts(parser),
         Some(Value(val)) if val == "get" => get::parse_opts(parser),
         Some(Value(val)) if val == "edit" => edit::parse_opts(parser),
+        Some(Value(val)) if val == "done" => done::parse_opts(parser),
         Some(Value(val)) if val == "remove" => remove::parse_opts(parser),
         Some(Value(val)) if val == "trace" => trace::parse_opts(parser),
         Some(Long("help")) => Ok(Mode::Help(USAGE)),
