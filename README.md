@@ -8,32 +8,36 @@ CLI for managing todo comment based project management.
 >
 > - something special or unusual, especially something unusually bad
 
-<!-- TODO (B) Rewrite docs for hash refs +hash-refactor
-
-Breaking change: drop the #ID/&ref syntax sections and numeric-ID examples;
-document ref addressing (hash prefix, path:line, `+tag` group view), the UX
-conveniences (positional list filters, bare-get picker, todo done), the
-widened tag charset, and non-VCS degradation (live-todo features work, no
-history features or dates).
--->
-
 ## Features
 
 - **Multi-language support** - Parse TODO comments from 25+ languages including
   Rust, Go, Python, TypeScript, C, C++, C#, Java, Kotlin, Ruby, PHP, Swift,
   SQL, HTML, CSS, SCSS, LESS, Bash, Terraform, and more
-- **Rich TODO metadata** - IDs, references, priorities (A-Z), tags
-  (`+project`), and custom `key:value` pairs
+- **Rich TODO metadata** - priorities (A-Z), tags (`+project`), and custom
+  `key:value` pairs
+- **Content-derived refs** - no assigned IDs to maintain; every todo is
+  identified by a stable hash of its file path and title, displayed and
+  addressed git-style (`a3b8cf`)
+- **Tag groups** - address a set of related todos as one: `tdz todo get
+  +billing` shows a merged view
 - **Standalone todo files** - Dedicated `.tdz` files for TODOs that don't
   belong in source code
 - **Interactive TUI** - Full-screen terminal interface for browsing, filtering,
   and managing TODOs
 - **Filtering & sorting** - Flexible query expressions to find exactly what you
   need
-- **Auto-import** - Automatically assign tracking IDs to untracked TODOs
 - **Git integration** - Automatically finds repository root, respects
   .gitignore, and derives creation/completion dates and history from version
   control
+
+## Philosophy
+
+The system of record is your codebase: TODO comments in source files, plus
+version control history. Everything todoozy knows is derived from those on
+demand — there is no database, no assigned IDs, no bookkeeping files to keep
+in sync. Identity is a heuristic (a todo is its file path + title), and
+history navigation is only ever as good as the underlying VCS — which, for
+git, is very good indeed.
 
 ## Installation
 
@@ -56,22 +60,19 @@ tdz
 # List todos in compact table format
 tdz todo list
 
-# Show full details for a specific todo
-tdz todo get 42
-
-# Assign IDs to untracked TODOs
-tdz todo add --all
-tdz todo add --location src/main.rs:42
+# Show full details for a specific todo, addressed by ref prefix,
+# path:line, or +tag (merged group view)
+tdz todo get a3b8cf
+tdz todo get src/main.rs:42
+tdz todo get +billing
 
 # Edit or remove a todo
-tdz todo edit 42
-tdz todo remove 42
+tdz todo edit a3b8cf
+tdz todo edit +billing    # opens all member files (quickfix list in vim)
+tdz todo remove a3b8cf
 
 # Show the commit history of a todo
-tdz todo trace 42
-
-# Restore the todo store from VCS history
-tdz todo import
+tdz todo trace a3b8cf
 
 # List all tags with counts
 tdz tag list
@@ -79,9 +80,8 @@ tdz tag list
 # Summary statistics
 tdz summary
 
-# Validate todo structure (duplicate IDs, orphan references)
+# Validate todo structure (duplicate titles, legacy #id tokens)
 tdz lint
-tdz lint --fix
 
 # Filter and sort (see 'tdz todo list --help' for full syntax)
 tdz todo list -f "priority=A"
@@ -114,8 +114,6 @@ tdz -E "vendor,node_modules"
 | `F`          | Reset filter         |
 | `s`          | Sort TODOs           |
 | `S`          | Reset sort           |
-| `i`          | Import selected TODO |
-| `I`          | Import all TODOs     |
 | `R`          | Refresh from disk    |
 
 ## TODO Comment Format
@@ -123,30 +121,32 @@ tdz -E "vendor,node_modules"
 Todoozy parses TODO comments with a flexible syntax:
 
 ```todoozy
-TODO [#ID] [(PRIORITY)] TITLE [+tag] [key:value]
+TODO [(PRIORITY)] TITLE [+tag] [key:value]
 
 [DESCRIPTION]
 ```
 
+There are no assigned IDs. A todo is identified by its **ref**: a hash of
+its repo-relative file path and title, computed on the fly and displayed
+with a git-style prefix. See [Addressing](#addressing).
+
 ### Components
 
-| Component   | Format         | Example         | Notes                              |
-|-------------|----------------|-----------------|------------------------------------|
-| Primary ID  | `#` + number   | `#42`           | Assigned by `tdz todo add`         |
-| Reference   | `&` + number   | `&42`           | Links a comment to todo `#42`      |
-| Priority    | `(A)` to `(Z)` | `(A)` = highest | Follows the ID                     |
-| Tag         | `+` + name     | `+backend`      | Multiple tags allowed              |
+| Component   | Format         | Example         | Notes                               |
+|-------------|----------------|-----------------|-------------------------------------|
+| Priority    | `(A)` to `(Z)` | `(A)` = highest | Any position in the title; only one |
+| Tag         | `+` + name     | `+backend`      | Multiple tags allowed               |
 | Metadata    | `key:value`    | `assignee:john` | Keys starting with `_` are reserved |
-| Description | Comment lines  | see below       | Following comment lines            |
+| Description | Comment lines  | see below       | Following comment lines             |
 
 Creation and completion dates are tracked automatically via version control,
 not written into the comment.
 
 ### Special characters
 
-Words that look like syntax — `+tags`, `key:value` metadata, `#`/`&`
-references — are only special when they appear as bare words. Wrap a word in
-backticks to include it in the title or description literally:
+Words that look like syntax — priorities, `+tags`, `key:value` metadata —
+are only special when they appear as bare words. Wrap a word in backticks to
+include it in the title or description literally:
 
 ```rust
 // TODO (B) Update the `+billing` migration guide docs:internal
@@ -171,10 +171,10 @@ With priority and tags:
 // TODO (A) Implement authentication +backend +security
 ```
 
-Tracked todo with metadata and description:
+With priority, metadata, and description:
 
 ```rust
-// TODO #15 (B) Refactor database layer +backend db:postgresql
+// TODO (B) Refactor database layer +backend db:postgresql
 //
 // The current implementation needs abstraction.
 // Create a proper DAO layer with traits.
@@ -183,18 +183,46 @@ Tracked todo with metadata and description:
 Multiline in block comment:
 
 ```go
-/* TODO #23 (C) Add caching +performance
+/* TODO (C) Add caching +performance
 
    We need to cache API responses to reduce latency.
    Consider using Redis or in-memory cache.
 */
 ```
 
-A reference to another todo:
+Group related todos with a shared tag, then work with them as one:
 
 ```python
-# TODO &15 Also update the DAO tests +backend
+# TODO (B) Rework billing schema +billing
+# TODO Update the DAO tests +billing
 ```
+
+```bash
+tdz todo get +billing   # merged view of both todos
+```
+
+### Addressing
+
+Commands that take a todo accept three forms:
+
+| Form        | Example            | Resolves to                                |
+|-------------|--------------------|--------------------------------------------|
+| ref prefix  | `a3b8cf`           | The todo whose ref starts with the prefix  |
+| `path:line` | `src/main.rs:42`   | The todo starting at that line             |
+| `+tag`      | `+billing`         | All todos with that tag (group view)       |
+
+Refs are stable as long as the title and file path are: moving a todo within
+its file, editing code around it, or adding tags/metadata/description keeps
+the ref; renaming the file or editing the title changes it (history
+navigation via `trace` follows such changes through git blame).
+
+Two todos in one file with identical titles share a ref. Listings show both;
+`get` returns the first with a warning; mutating commands refuse and ask for
+`path:line` instead. `tdz lint` warns on duplicate titles.
+
+Without a git repository, everything except history features works: listing,
+addressing, groups, editing. Creation/completion dates, `trace`, and `--all`
+require git.
 
 ### Standalone `.tdz` files
 
@@ -262,9 +290,6 @@ optional):
 | `sorter`     | Default sort expression                      |
 | `todo_token` | Comment keyword to scan for (default `TODO`) |
 
-Issued todo IDs are tracked in `.tdz/ids` at the repository root; commit this
-file so IDs stay stable across machines.
-
 ### Filter Syntax
 
 `<property><relation><value>`, combined with `and`, `or`, `not`, and
@@ -289,7 +314,7 @@ not tag=personal
 `<field>[:asc|:desc]`, chained with `>` (left-to-right precedence). Direction
 defaults to `asc`.
 
-- **Fields**: `id`, `title`, `file`, `line_number`, `priority`,
+- **Fields**: `id` (sorts by ref), `title`, `file`, `line_number`, `priority`,
   `creation_date`, `completion_date`
 - **Special**: `tag:<name>` sorts todos that have the tag first
 
