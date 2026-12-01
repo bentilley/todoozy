@@ -42,18 +42,8 @@ fn main() {
 
     println!("Found {} TODOs:\n", todos.len());
 
-    // Sort by ID
-    let todos = todos.into_sorted(|a, b| {
-        let id_a = a.id.as_ref().map_or(1000u32, |id| match id {
-            todoozy::todo::TodoIdentifier::Primary(n) => *n,
-            todoozy::todo::TodoIdentifier::Reference(_) => 100,
-        });
-        let id_b = b.id.as_ref().map_or(1000u32, |id| match id {
-            todoozy::todo::TodoIdentifier::Primary(n) => *n,
-            todoozy::todo::TodoIdentifier::Reference(_) => 100,
-        });
-        id_a.cmp(&id_b)
-    });
+    // Sort by ref
+    let todos = todos.into_sorted(|a, b| a.ref_hash().cmp(&b.ref_hash()));
 
     for todo in todos {
         println!("{}", todo);

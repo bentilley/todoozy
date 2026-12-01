@@ -50,6 +50,11 @@ impl<'de> Deserialize<'de> for Box<dyn Sorter> {
     }
 }
 
+// TODO (D) Rename the `id` sort property to `ref` +hash-refactor
+//
+// Sorting is already by ref_hash; rename the property (and its parser
+// string) so users write `-s "ref:asc"` instead of `-s "id:asc"`.
+// Consider accepting `id` as a silent alias for one release.
 #[derive(Debug, PartialEq, Clone)]
 enum Property {
     Id,
@@ -117,11 +122,8 @@ impl Default for PropertySorter {
 impl Sorter for PropertySorter {
     fn compare(&self, a: &crate::todo::Todo, b: &crate::todo::Todo) -> std::cmp::Ordering {
         let ord = match self.property {
-            Property::Id => {
-                let a_id = a.id.as_ref().map(|id| **id).unwrap_or(0);
-                let b_id = b.id.as_ref().map(|id| **id).unwrap_or(0);
-                a_id.cmp(&b_id)
-            }
+            // Legacy "id" property sorts by ref.
+            Property::Id => a.ref_hash().cmp(&b.ref_hash()),
             Property::Title => a.title.cmp(&b.title),
             Property::File => a.location.file_path.cmp(&b.location.file_path),
             Property::LineNumber => a.location.start_line_num.cmp(&b.location.start_line_num),

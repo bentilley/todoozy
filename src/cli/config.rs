@@ -9,8 +9,6 @@ pub struct Config {
     #[serde(skip_serializing, default)]
     file_name: std::path::PathBuf,
 
-    id_file_path: Option<std::path::PathBuf>,
-
     pub exclude: Vec<String>,
 
     pub filter: Option<Box<dyn Filter>>,
@@ -40,7 +38,6 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let config = Config {
                     file_name: config_file,
-                    id_file_path: None,
                     exclude: Vec::new(),
                     filter: None,
                     sorter: Some(Box::new(todoozy::todo::sort::SortPipeline::app_default())),
@@ -51,12 +48,6 @@ impl Config {
             }
             Err(e) => Err(e.into()),
         }
-    }
-
-    pub fn get_id_file_path(&self) -> std::path::PathBuf {
-        self.id_file_path
-            .clone()
-            .unwrap_or_else(|| ".tdz/ids".into())
     }
 
     pub fn get_todo_token(&self) -> String {

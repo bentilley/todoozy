@@ -1,15 +1,15 @@
-use crate::todo::{Metadata, TodoIdentifier};
+use crate::todo::Metadata;
 use derive_builder::Builder;
 use nom::{
     branch::alt,
     bytes::complete::{is_not, tag, take_until},
     character::complete::{
-        digit1, line_ending, multispace1, one_of, space0, space1,
+        line_ending, multispace1, one_of, space0,
     },
-    combinator::{opt, recognize},
+    combinator::{eof, opt, peek, recognize},
     error::{ErrorKind, ParseError},
     multi::{fold_many1, many0},
-    sequence::{delimited, preceded, terminated, tuple},
+    sequence::{delimited, preceded, tuple},
     IResult, InputTakeAtPosition,
 };
 
@@ -38,26 +38,6 @@ impl<I: std::fmt::Debug> std::fmt::Display for Error<I> {
     }
 }
 
-// TODO (A) Drop `#<id>`/`&<id>` from the grammar +hash-refactor
-//
-// Breaking change, no legacy tolerance: delete this parser and the
-// TodoIdentifier type. `#42`/`&42` in existing comments become plain title
-// text (lint --fix strips them).
-fn identifier(i: &str) -> IResult<&str, TodoIdentifier, Error<&str>> {
-    let (i, _) = space0(i)?;
-    let (i, prefix) = alt((tag("#"), tag("&")))(i)?;
-    let (i, digits) = digit1(i)?;
-    let (i, _) = space1(i)?;
-
-    let id: u32 = digits.parse().unwrap();
-    let identifier = match prefix {
-        "#" => TodoIdentifier::Primary(id),
-        "&" => TodoIdentifier::Reference(id),
-        _ => unreachable!(),
-    };
-    Ok((i, identifier))
-}
-
 fn uppercase(i: &str) -> IResult<&str, char, Error<&str>> {
     let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let (i, c) = one_of(chars)(i)?;
@@ -65,12 +45,24 @@ fn uppercase(i: &str) -> IResult<&str, char, Error<&str>> {
 }
 
 fn priority(i: &str) -> IResult<&str, char, Error<&str>> {
-    terminated(delimited(tag("("), uppercase, tag(")")), multispace1)(i)
+    delimited(tag("("), uppercase, tag(")"))(i)
+}
+
+/// A `(X)` priority as a standalone token: like tags and metadata, it can
+/// appear anywhere in the title or description and is extracted rather
+/// than kept as text. Must be followed by whitespace or end of input so
+/// `(AB)` / `(A),` remain plain words.
+fn priority_word(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
+    let (i, _) = space0(i)?;
+    let (i, p) = priority(i)?;
+    let (i, _) = peek(alt((multispace1, eof)))(i)?;
+    Ok((i, Word::Priority(p)))
 }
 
 #[derive(Debug, PartialEq)]
 enum Word<'a> {
     Tag(&'a str),
+    Priority(char),
     Metadata((&'a str, &'a str)),
     Plain(&'a str),
     Raw(&'a str),
@@ -107,7 +99,7 @@ fn plain(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
 }
 
 fn word(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
-    alt((raw_string, todo_tag, metadata, plain))(i)
+    alt((raw_string, todo_tag, priority_word, metadata, plain))(i)
 }
 
 fn text(i: &str) -> IResult<&str, Vec<Word<'_>>, Error<&str>> {
@@ -155,9 +147,6 @@ fn text_multiline(i: &str) -> IResult<&str, Vec<Vec<Word<'_>>>, Error<&str>> {
 #[derive(Builder, Clone, Debug, Default, PartialEq)]
 pub struct TodoInfo {
     #[builder(default)]
-    pub id: Option<TodoIdentifier>,
-
-    #[builder(default)]
     pub priority: Option<char>,
 
     #[builder(default)]
@@ -187,11 +176,10 @@ impl TryFrom<&str> for TodoInfo {
 }
 
 pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
-    let (i, id) = opt(identifier)(s)?;
-    let (i, priority) = opt(priority)(i)?;
-    let (i, text) = opt(text)(i)?;
+    let (i, text) = opt(text)(s)?;
 
     let mut title = String::new();
+    let mut priority: Option<char> = None;
     let mut tags: Vec<String> = Vec::new();
     let mut metadata = Metadata::new();
 
@@ -200,6 +188,11 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
             match word {
                 Word::Plain(p) => title.push_str(p),
                 Word::Raw(r) => title.push_str(r),
+                Word::Priority(c) => {
+                    if priority.is_none() {
+                        priority = Some(c);
+                    }
+                }
                 Word::Tag(t) => tags.push(t.to_owned()),
                 Word::Metadata((k, v)) => {
                     // Metadata keys starting with an underscore are reserved for internal use.
@@ -222,6 +215,11 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
                     match word {
                         Word::Plain(p) => description.push_str(p),
                         Word::Raw(r) => description.push_str(r),
+                        Word::Priority(c) => {
+                            if priority.is_none() {
+                                priority = Some(c);
+                            }
+                        }
                         Word::Tag(t) => tags.push(t.to_owned()),
                         Word::Metadata((k, v)) => {
                             // Metadata keys starting with an underscore are reserved for internal use.
@@ -244,7 +242,6 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
     Ok((
         i,
         TodoInfoBuilder::default()
-            .id(id)
             .priority(priority)
             .title(title.trim().to_string())
             .description(description)
@@ -260,23 +257,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_identifier() {
-        assert_eq!(identifier("#123 "), Ok(("", TodoIdentifier::Primary(123))));
-        assert_eq!(
-            identifier("&456 "),
-            Ok(("", TodoIdentifier::Reference(456)))
-        );
-        assert_eq!(
-            identifier("#123"),
-            Err(nom::Err::Error(Error::Nom("", ErrorKind::Space)))
-        );
-        assert_eq!(
-            identifier("123"),
-            Err(nom::Err::Error(Error::Nom("123", ErrorKind::Tag)))
-        );
-    }
-
-    #[test]
     fn test_uppercase() {
         assert_eq!(uppercase("A"), Ok(("", 'A')));
         assert_eq!(
@@ -290,7 +270,7 @@ mod tests {
 
     #[test]
     fn test_priority() {
-        assert_eq!(priority("(A) "), Ok(("", 'A')));
+        assert_eq!(priority("(A) "), Ok((" ", 'A')));
         assert_eq!(
             priority("(a)"),
             Err(nom::Err::Error(Error::Nom("a)", ErrorKind::OneOf)))
@@ -299,6 +279,15 @@ mod tests {
             priority("(A]"),
             Err(nom::Err::Error(Error::Nom("]", ErrorKind::Tag)))
         );
+    }
+
+    #[test]
+    fn test_priority_word() {
+        assert_eq!(priority_word("(A) rest"), Ok((" rest", Word::Priority('A'))));
+        assert_eq!(priority_word(" (Z)"), Ok(("", Word::Priority('Z'))));
+        // Not a standalone token: falls through to plain words.
+        assert!(priority_word("(AB) rest").is_err());
+        assert!(priority_word("(A), rest").is_err());
     }
 
     #[test]
@@ -636,13 +625,40 @@ And here is some text that follows.
                     .unwrap()
             ))
         );
+        // Legacy `#<id>` tokens are no longer special: the token stays in
+        // the title, but the priority still parses (priorities are extracted
+        // from anywhere in the title).
         assert_eq!(
             todo("#123 (A) This is a test todo"),
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .title("This is a test todo".to_string())
-                    .id(Some(TodoIdentifier::Primary(123)))
+                    .title("#123 This is a test todo".to_string())
+                    .priority(Some('A'))
+                    .build()
+                    .unwrap()
+            ))
+        );
+        // Priorities are tokens like tags/metadata: any position works.
+        assert_eq!(
+            todo("Fix the bug (B) soon +urgent"),
+            Ok((
+                "",
+                TodoInfoBuilder::default()
+                    .title("Fix the bug soon".to_string())
+                    .priority(Some('B'))
+                    .tags(vec!["urgent".to_string()])
+                    .build()
+                    .unwrap()
+            ))
+        );
+        // First priority wins; backticked `(X)` is just text.
+        assert_eq!(
+            todo("Do (A) the (C) thing `(B)`"),
+            Ok((
+                "",
+                TodoInfoBuilder::default()
+                    .title("Do the thing `(B)`".to_string())
                     .priority(Some('A'))
                     .build()
                     .unwrap()
@@ -722,8 +738,7 @@ it contains `:` characters which immediately flip the parser into metadata munch
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .title("Meta data parsing interferes with code in todos".to_string())
-                    .id(Some(TodoIdentifier::Primary(3)))
+                    .title("#3 Meta data parsing interferes with code in todos".to_string())
                     .priority(Some('C'))
                     .tags(vec!["bug".to_string()])
                     .description(Some(
@@ -748,8 +763,7 @@ Span::styled(
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .title("Meta data parsing interferes with code in todos".to_string())
-                    .id(Some(TodoIdentifier::Primary(3)))
+                    .title("#3 Meta data parsing interferes with code in todos".to_string())
                     .priority(Some('C'))
                     .tags(vec!["bug".to_string()])
                     .description(Some(
@@ -781,8 +795,7 @@ a case by case basis feels impossible.
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .title("Meta data parsing interferes with code in todos".to_string())
-                    .id(Some(TodoIdentifier::Primary(3)))
+                    .title("#3 Meta data parsing interferes with code in todos".to_string())
                     .priority(Some('C'))
                     .tags(vec!["bug".to_string()])
                     .description(Some(
@@ -871,14 +884,14 @@ This is a description with no title, it will just look like TODO\n\nblah blah bl
     }
 
     #[test]
-    fn test_todo_reference() {
+    fn test_todo_legacy_reference_token_in_title() {
+        // Legacy `&<id>` tokens are no longer special: they parse as title text.
         assert_eq!(
             todo("&43 Reference title +tag"),
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .id(Some(TodoIdentifier::Reference(43)))
-                    .title("Reference title".to_string())
+                    .title("&43 Reference title".to_string())
                     .tags(vec!["tag".to_string()])
                     .build()
                     .unwrap()
@@ -887,16 +900,16 @@ This is a description with no title, it will just look like TODO\n\nblah blah bl
     }
 
     #[test]
-    fn test_todo_reference_with_priority() {
-        // Parser accepts this - validation happens during linking
+    fn test_todo_legacy_reference_token_with_priority() {
+        // As with `#<id>`: the token stays in the title, but the priority
+        // still parses.
         assert_eq!(
             todo("&43 (A) Reference with priority"),
             Ok((
                 "",
                 TodoInfoBuilder::default()
-                    .id(Some(TodoIdentifier::Reference(43)))
+                    .title("&43 Reference with priority".to_string())
                     .priority(Some('A'))
-                    .title("Reference with priority".to_string())
                     .build()
                     .unwrap()
             ))
@@ -909,7 +922,7 @@ This is a description with no title, it will just look like TODO\n\nblah blah bl
         let result = todo("#43 Implement auth depends:42 depends:41");
         assert!(result.is_ok());
         let (_, info) = result.unwrap();
-        assert_eq!(info.title, "Implement auth");
+        assert_eq!(info.title, "#43 Implement auth");
         assert_eq!(
             info.metadata.get("depends"),
             Some(vec!["42".to_string(), "41".to_string()].as_slice())

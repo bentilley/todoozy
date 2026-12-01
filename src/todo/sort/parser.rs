@@ -161,34 +161,27 @@ mod tests {
 
     #[test]
     fn test_id_sort_comparison() {
-        use crate::todo::TodoIdentifier;
-
         let sorter = PropertySorter {
             property: Property::Id,
             direction: Direction::Ascending,
         };
         let a = Todo::new(
-            TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(1)))
-                .build()
-                .unwrap(),
+            TodoInfoBuilder::default().title("aaa".to_string()).build().unwrap(),
             Location::default(),
         );
         let b = Todo::new(
-            TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(2)))
-                .build()
-                .unwrap(),
+            TodoInfoBuilder::default().title("bbb".to_string()).build().unwrap(),
             Location::default(),
         );
         let c = Todo::new(
             TodoInfoBuilder::default().build().unwrap(),
             Location::default(),
         );
-        assert_eq!(sorter.compare(&a, &b), std::cmp::Ordering::Less);
-        assert_eq!(sorter.compare(&b, &a), std::cmp::Ordering::Greater);
-        assert_eq!(sorter.compare(&a, &c), std::cmp::Ordering::Greater); // 1 > 0
-        assert_eq!(sorter.compare(&c, &a), std::cmp::Ordering::Less); // 0 < 1
+        // The legacy `id` property sorts by ref_hash.
+        assert_eq!(sorter.compare(&a, &b), a.ref_hash().cmp(&b.ref_hash()));
+        assert_eq!(sorter.compare(&b, &a), b.ref_hash().cmp(&a.ref_hash()));
+        assert_eq!(sorter.compare(&a, &c), a.ref_hash().cmp(&c.ref_hash()));
+        assert_eq!(sorter.compare(&c, &a), c.ref_hash().cmp(&a.ref_hash()));
     }
 
     #[test]

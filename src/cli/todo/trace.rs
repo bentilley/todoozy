@@ -6,6 +6,13 @@ use std::process::ExitCode;
 use todoozy::provider::vcs::CommitMetadata;
 use todoozy::todo::Todo;
 
+// TODO (C) Clear error for worktree-only todos and dirty files +trace +hash-refactor
+//
+// Tracing a todo that exists only in the worktree (or whose file has
+// uncommitted changes shifting blame line numbers) currently fails with an
+// opaque "todo not found in blamed commit". Detect the case (file dirty /
+// todo absent from HEAD) and say so plainly. Shares committed-ness
+// detection with the worktree-vs-committed display work in the TUI.
 pub const USAGE: &str = r#"Show the commit history of a todo
 
 Usage: tdz todo trace <ID>
@@ -18,13 +25,13 @@ Options:
 "#;
 
 pub struct TodoTraceOptions {
-    pub id: u32,
+    pub id: crate::cli::tdz::TodoID,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
-    let mut id: Option<u32> = None;
+    let mut id: Option<crate::cli::tdz::TodoID> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
@@ -45,7 +52,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 
 pub fn trace(conf: &config::Config, opts: &TodoTraceOptions) -> error::Result<ExitCode> {
     let tdz = crate::cli::tdz::Tdz::open(conf)?;
-    let (todo, history) = tdz.trace_todo(opts.id)?;
+    let (todo, history) = tdz.trace_todo(&opts.id)?;
     print_raw(&todo, &history);
     Ok(ExitCode::SUCCESS)
 }

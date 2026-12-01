@@ -80,7 +80,7 @@ impl Default for TodoListOptions {
 /// Serializable representation of a Todo for JSON output.
 #[derive(serde::Serialize)]
 struct TodoOutput {
-    id: Option<u32>,
+    r#ref: String,
     priority: Option<char>,
     title: String,
     description: Option<String>,
@@ -94,10 +94,7 @@ struct TodoOutput {
 impl From<&todoozy::todo::Todo> for TodoOutput {
     fn from(todo: &todoozy::todo::Todo) -> Self {
         TodoOutput {
-            id: todo.id.as_ref().map(|id| match id {
-                todoozy::todo::TodoIdentifier::Primary(n) => *n,
-                todoozy::todo::TodoIdentifier::Reference(n) => *n,
-            }),
+            r#ref: todo.display_ref(16),
             priority: todo.priority,
             title: todo.title.clone(),
             description: todo.description.clone(),
@@ -169,9 +166,6 @@ pub fn list(conf: &config::Config, opts: &TodoListOptions) -> error::Result<Exit
 }
 
 fn write_raw(w: &mut impl std::io::Write, todos: &[todoozy::todo::Todo]) -> std::io::Result<()> {
-    let ids: Vec<String> = todos.iter().map(|t| t.display_id()).collect();
-    let id_width = ids.iter().map(|id| id.len()).max().unwrap_or(0);
-
     let locations: Vec<String> = todos.iter().map(|t| t.location.display_start()).collect();
     let location_width = locations.iter().map(|l| l.len()).max().unwrap_or(0);
 
@@ -191,9 +185,8 @@ fn write_raw(w: &mut impl std::io::Write, todos: &[todoozy::todo::Todo]) -> std:
         }
         writeln!(
             w,
-            "{} {:<id_width$} {} {:<location_width$} {} {}",
-            todo.display_hash(6),
-            todo.display_id(),
+            "{} {} {:<location_width$} {} {}",
+            todo.display_ref(6),
             todo.display_priority(),
             todo.location.display_start(),
             todo.title,
@@ -214,12 +207,11 @@ fn write_json(w: &mut impl std::io::Write, todos: &[todoozy::todo::Todo]) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
-    use todoozy::todo::{Location, Todo, TodoIdentifier, TodoInfoBuilder};
+    use todoozy::todo::{Location, Todo, TodoInfoBuilder};
 
-    fn make_todo(id: u32, priority: char, title: &str, file: &str, line: usize) -> Todo {
+    fn make_todo(priority: char, title: &str, file: &str, line: usize) -> Todo {
         Todo::new(
             TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(id)))
                 .priority(Some(priority))
                 .title(title.to_string())
                 .build()
@@ -229,7 +221,6 @@ mod tests {
     }
 
     fn make_completed_todo(
-        id: u32,
         priority: char,
         title: &str,
         file: &str,
@@ -238,7 +229,6 @@ mod tests {
     ) -> Todo {
         let mut todo = Todo::new(
             TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(id)))
                 .priority(Some(priority))
                 .title(title.to_string())
                 .build()
@@ -251,14 +241,14 @@ mod tests {
 
     #[test]
     fn test_write_raw_active_todo() {
-        let todos = vec![make_todo(1, 'A', "Test todo", "src/main.rs", 10)];
+        let todos = vec![make_todo('A', "Test todo", "src/main.rs", 10)];
 
         let mut buf = Vec::new();
         write_raw(&mut buf, &todos).unwrap();
         let output = String::from_utf8(buf).unwrap();
 
         assert!(!output.contains("[ ]"), "active-only list should not show checkbox column");
-        assert!(output.contains("#1"));
+        assert!(output.contains(&todos[0].display_ref(6)));
         assert!(output.contains("(A)"));
         assert!(output.contains("Test todo"));
         assert!(output.contains("src/main.rs:10"));
@@ -266,9 +256,7 @@ mod tests {
 
     #[test]
     fn test_write_raw_completed_todo() {
-        let todos = vec![make_completed_todo(
-            2,
-            'B',
+        let todos = vec![make_completed_todo('B',
             "Completed task",
             "src/lib.rs",
             20,
@@ -280,7 +268,7 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
 
         assert!(output.contains("[x]"), "completed todo should show [x]");
-        assert!(output.contains("#2"));
+        assert!(output.contains(&todos[0].display_ref(6)));
         assert!(output.contains("(B)"));
         assert!(output.contains("Completed task"));
     }
@@ -288,10 +276,8 @@ mod tests {
     #[test]
     fn test_write_raw_mixed_todos() {
         let todos = vec![
-            make_todo(1, 'A', "Active task", "src/a.rs", 1),
-            make_completed_todo(
-                2,
-                'B',
+            make_todo('A', "Active task", "src/a.rs", 1),
+            make_completed_todo('B',
                 "Done task",
                 "src/b.rs",
                 2,
@@ -313,7 +299,6 @@ mod tests {
     fn test_write_json_includes_dates() {
         let mut active = Todo::new(
             TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(1)))
                 .priority(Some('A'))
                 .title("Active".to_string())
                 .build()
@@ -330,7 +315,6 @@ mod tests {
 
         let mut completed = Todo::new(
             TodoInfoBuilder::default()
-                .id(Some(TodoIdentifier::Primary(2)))
                 .priority(Some('B'))
                 .title("Completed".to_string())
                 .build()
@@ -360,12 +344,12 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
 
         // First todo: active with creation_date, no completion_date
-        assert_eq!(parsed[0]["id"], 1);
+        assert_eq!(parsed[0]["ref"], todos[0].display_ref(16));
         assert_eq!(parsed[0]["creation_date"], "2026-04-01 00:00:00 UTC");
         assert!(parsed[0]["completion_date"].is_null());
 
         // Second todo: completed with both dates
-        assert_eq!(parsed[1]["id"], 2);
+        assert_eq!(parsed[1]["ref"], todos[1].display_ref(16));
         assert_eq!(parsed[1]["creation_date"], "2026-03-01 00:00:00 UTC");
         assert_eq!(parsed[1]["completion_date"], "2026-04-15 00:00:00 UTC");
     }

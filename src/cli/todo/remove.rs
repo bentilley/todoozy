@@ -25,21 +25,19 @@ Note: This permanently deletes the TODO comment from the source file.
 "#;
 
 pub struct TodoRemoveOptions {
-    pub id: u32,
+    pub id: TodoID,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
-    let mut id: Option<u32> = None;
+    let mut id: Option<TodoID> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
             Long("help") => return Ok(Mode::Help(USAGE)),
             Value(val) if id.is_none() => {
-                id = Some(val.parse().map_err(|_| {
-                    error::Error::from(format!("invalid ID '{}'", val.to_string_lossy()))
-                })?);
+                id = Some(val.parse()?);
             }
             _ => return Err(arg.unexpected().into()),
         }
@@ -54,9 +52,9 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 
 pub fn remove(conf: &config::Config, opts: &TodoRemoveOptions) -> error::Result<ExitCode> {
     let tdz = crate::cli::tdz::Tdz::open(conf)?;
-    let todo = tdz.remove_todo(&TodoID::Legacy(opts.id))?;
+    let todo = tdz.remove_todo(&opts.id)?;
 
-    println!("Removed: #{} {}", opts.id, todo.title);
+    println!("Removed: {} {}", opts.id, todo.title);
 
     Ok(ExitCode::SUCCESS)
 }

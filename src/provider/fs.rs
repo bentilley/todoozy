@@ -1,7 +1,7 @@
 use super::Provider;
 use super::Result;
 use crate::fs::{FileTypeAwarePath, Walk, WalkConfig};
-use crate::todo::{parser::TodoParser, Todo, TodoIdentifier, Todos};
+use crate::todo::{parser::TodoParser, Todo, Todos};
 use std::sync::{Arc, Mutex};
 
 pub struct FileSystemProvider {
@@ -56,19 +56,18 @@ impl FileSystemProvider {
             .collect())
     }
 
+    /// First todo whose ref matches the given hex prefix.
+    ///
+    /// Collision policy (identical titles in one file): returns the first
+    /// match; callers warn on ambiguity. Mutating commands must check for
+    /// multiple matches and refuse, suggesting `path:line` addressing.
     pub fn get_todo_from_hash(&self, hash: &str) -> Result<Option<Todo>> {
         let todos = self.get_todos()?;
-        let matches: Vec<Todo> = todos
-            .into_iter()
-            .filter(|t| t.display_hash(hash.len()).starts_with(hash))
-            .collect();
+        let matches = todos.by_ref_prefix(hash);
         if matches.len() > 1 {
             return Err(format!("Multiple todos found for hash: {}", hash).into());
-        } else if matches.len() == 1 {
-            Ok(Some(matches.into_iter().next().unwrap()))
-        } else {
-            Ok(None)
         }
+        Ok(matches.into_iter().next().cloned())
     }
 }
 
@@ -76,12 +75,5 @@ impl Provider for FileSystemProvider {
     fn get_todos(&self) -> Result<Todos> {
         let walk = Walk::new(&WalkConfig::new(".", Some(&self.exclude)));
         Ok(self.parse_files(walk)?)
-    }
-
-    fn get_todo(&self, id: u32) -> Result<Option<Todo>> {
-        let todos = self.get_todos()?;
-        Ok(todos
-            .into_iter()
-            .find(|t| t.id == Some(TodoIdentifier::Primary(id))))
     }
 }

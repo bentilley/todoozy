@@ -25,7 +25,6 @@ use ratatui::{
 use super::input::{Input, InputFor};
 use todoozy::todo::filter;
 use todoozy::todo::sort;
-use todoozy::todo::TodoIdentifier;
 use todoozy::Todo;
 
 // TODO #15 (D) Come up with a way to refactor the TodoList struct into a Widget +refactor
@@ -224,8 +223,6 @@ impl App {
                 KeyCode::Char('0') => self.select_none(),
                 KeyCode::Char('d') => self.remove_selected(),
                 KeyCode::Char('e') => self.edit_selected(terminal).unwrap(),
-                KeyCode::Char('i') => self.import_selected(),
-                KeyCode::Char('I') => self.import_all(),
                 KeyCode::Char('j') | KeyCode::Down => self.select_next(),
                 KeyCode::Char('k') | KeyCode::Up => self.select_previous(),
                 KeyCode::Char('f') => self.get_input(InputFor::Filter),
@@ -369,47 +366,16 @@ impl App {
         self.todo_list = TodoList::new(self.todo_view.clone(), &self.filter, &self.sorter);
     }
 
-    fn import_selected(&mut self) {
-        let Some(target) = self
-            .todo_list
-            .selected()
-            .map(|item| item.todo.borrow().clone())
-        else {
-            return;
-        };
-        match self.tdz.add_todos(|t| *t == target) {
-            Ok(added) if !added.is_empty() => {
-                self.message = Some("Todo added".to_string());
-                self.refresh_todos();
-            }
-            Ok(_) => self.message = Some("Todo already added".to_string()),
-            Err(e) => self.message = Some(format!("Error adding todo: {}", e)),
-        }
-    }
-
-    fn import_all(&mut self) {
-        match self.tdz.add_todos(|_| true) {
-            Ok(added) => {
-                self.refresh_todos();
-                match added.len() {
-                    0 => self.message = Some("No todos to add".to_string()),
-                    n => self.message = Some(format!("{} todos added", n)),
-                }
-            }
-            Err(e) => self.message = Some(format!("Error adding todos: {}", e)),
-        }
-    }
-
     fn remove_selected(&mut self) {
         if let Some(todo_item) = self.todo_list.selected() {
             let todo = todo_item.todo.borrow();
             let title = todo.title.clone();
-            let id_display = todo.display_id();
+            let ref_display = todo.display_ref(6);
 
             match todo.remove() {
                 Ok(_) => {
                     drop(todo); // Release borrow before refresh
-                    self.message = Some(format!("Removed: {} {}", id_display, title));
+                    self.message = Some(format!("Removed: {} {}", ref_display, title));
                     self.refresh_todos();
                 }
                 Err(e) => {
@@ -483,17 +449,7 @@ impl App {
             .map(|t| super::display::truncate_path(&t.todo.borrow().location.display_start()))
             .collect();
         let max_path_width = short_paths.iter().map(|s| s.len()).max().unwrap_or(0);
-        let max_id = self
-            .todo_list
-            .items
-            .iter()
-            .filter_map(|t| match &t.todo.borrow().id {
-                Some(TodoIdentifier::Primary(id)) => Some(*id),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let max_id_digits = super::display::num_digits(max_id);
+        let ref_len = 6;
 
         let horizontal_scroll = self.todo_list.horizontal_scroll;
         let items: Vec<ListItem> = self
@@ -501,15 +457,12 @@ impl App {
             .items
             .iter()
             .map(|todo_item| {
-                App::make_listitem(todo_item, max_id_digits, max_path_width, horizontal_scroll)
+                App::make_listitem(todo_item, ref_len, max_path_width, horizontal_scroll)
             })
             .collect();
 
         let highlight_style = match self.todo_list.selected() {
-            Some(todo_item) => match todo_item.todo.borrow().id {
-                Some(_) => Style::new().fg(Color::Black).bg(Color::Green),
-                None => Style::new().fg(Color::Black).bg(Color::Yellow),
-            },
+            Some(_) => Style::new().fg(Color::Black).bg(Color::Green),
             None => Style::new(),
         };
 
@@ -535,21 +488,10 @@ impl App {
         let mut text = Text::default();
 
         let mut spans: Vec<Span> = Vec::new();
-        match &todo.borrow().id {
-            Some(TodoIdentifier::Primary(id)) => {
-                spans.push(Span::styled(
-                    format!("#{} ", id),
-                    Style::new().fg(Color::Green),
-                ));
-            }
-            Some(TodoIdentifier::Reference(id)) => {
-                spans.push(Span::styled(
-                    format!("&{} ", id),
-                    Style::new().fg(Color::Cyan),
-                ));
-            }
-            None => {}
-        }
+        spans.push(Span::styled(
+            format!("{} ", todo.borrow().display_ref(6)),
+            Style::new().fg(Color::Green),
+        ));
         spans.push(Span::styled(
             todo.borrow().title.clone(),
             Style::new().fg(Color::White),
@@ -606,7 +548,7 @@ impl App {
             text.push_line("\n");
         }
 
-        if let Some(ref description) = todo.borrow().display_merged_description() {
+        if let Some(ref description) = todo.borrow().description {
             for line in Text::from(description.clone()).iter() {
                 text.push_line(line.clone());
             }
@@ -621,7 +563,7 @@ impl App {
 
     fn make_listitem<'a>(
         todo_item: &TodoItem,
-        max_id_digits: u32,
+        ref_len: usize,
         max_path_width: usize,
         horizontal_scroll: u16,
     ) -> ListItem<'a> {
@@ -640,22 +582,18 @@ impl App {
             .map(|t| Span::styled(format!(" +{}", t), Style::new().fg(Color::Magenta)))
             .collect();
 
+        // TODO (D) Visually distinguish worktree-only todos from committed ones +tui +hash-refactor
+        //
+        // "Committed is the new imported": todos that only exist in the
+        // worktree (not yet in git history) should render differently (e.g.
+        // yellow ref, like the old untracked styling). Committed-ness comes
+        // from the VCS backend (compare against HEAD / blame) - fold into
+        // the background trace pipeline once that exists. May also be
+        // useful outside the TUI (list output, summary).
         let spans: Vec<Span> = vec![
             Span::styled(
-                match &todo_item.todo.borrow().id {
-                    Some(TodoIdentifier::Primary(id)) => {
-                        format!("#{:<width$} ", id, width = max_id_digits as usize)
-                    }
-                    Some(TodoIdentifier::Reference(id)) => {
-                        format!("&{:<width$} ", id, width = max_id_digits as usize)
-                    }
-                    None => format!("#{:-<width$} ", "", width = max_id_digits as usize),
-                },
-                Style::new().fg(match &todo_item.todo.borrow().id {
-                    Some(TodoIdentifier::Primary(_)) => Color::Green,
-                    Some(TodoIdentifier::Reference(_)) => Color::Cyan,
-                    None => Color::Yellow,
-                }),
+                format!("{:<width$} ", todo_item.todo.borrow().display_ref(ref_len), width = ref_len),
+                Style::new().fg(Color::Green),
             ),
             // TODO #2 (E) What are we going to do with the [ ] checkbox in the UI?
             //

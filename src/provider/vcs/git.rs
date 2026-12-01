@@ -5,13 +5,12 @@ use super::{
     VcsBackend,
 };
 use crate::fs::{FileType, FileTypeAwarePath};
-use crate::todo::{parser::TodoParser, Todo, TodoIdentifier, Todos};
+use crate::todo::{parser::TodoParser, Todo, Todos};
 use chrono::{DateTime, TimeZone, Utc};
-use git2::{ApplyLocation, BlameOptions, Commit, Diff, DiffOptions, Oid, Repository};
+use git2::{BlameOptions, Commit, DiffOptions, Oid, Repository};
 use itertools::Itertools;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Metadata extracted from a commit.
@@ -135,7 +134,7 @@ impl GitBackend {
         parser: &TodoParser,
         oid: Oid,
         cutoff: Oid,
-    ) -> Result<HashMap<u32, Vec<Event>>> {
+    ) -> Result<HashMap<u64, Vec<Event>>> {
         let commit = repo.find_commit(oid)?;
 
         // For root commits (no parents or cutoff commit), diff against empty tree
@@ -145,12 +144,12 @@ impl GitBackend {
             commit.parents().map(Some).collect()
         };
 
-        let mut events: HashMap<u32, Vec<Event>> = HashMap::new();
+        let mut events: HashMap<u64, Vec<Event>> = HashMap::new();
 
         for parent in parents {
             let parent_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
 
-            let mut line_changes: HashMap<u32, Event> = HashMap::new();
+            let mut line_changes: HashMap<u64, Event> = HashMap::new();
 
             let mut diff_opts = DiffOptions::new();
             diff_opts.skip_binary_check(true);
@@ -190,7 +189,7 @@ impl GitBackend {
                         }
                         _ => return true,
                     };
-                    let todo = match parser
+                    let mut todo = match parser
                         .parse_bytes(line.content(), file_type)
                         .into_iter()
                         .exactly_one()
@@ -198,28 +197,32 @@ impl GitBackend {
                         Ok(todo) => todo,
                         Err(_) => return true, // Skip
                     };
-                    if let Some(TodoIdentifier::Primary(id)) = todo.id {
-                        use Event::*;
-                        match line_changes.get(&id) {
-                            Some(existing) => match (existing, status) {
-                                (Add(_, _), Remove(oid, file_path_name))
-                                | (Remove(_, _), Add(oid, file_path_name)) => {
-                                    // Add + Remove => Move
-                                    line_changes.insert(id, Update(oid, file_path_name));
-                                }
-                                _ => eprintln!("Multiple Events for commit {:?}", &commit), // Same kind seen twice, keep existing
-                            },
-                            None => {
-                                line_changes.insert(id, status);
+                    // Events are keyed by the todo's ref (path + title).
+                    // Note: a title edit within one commit looks like a
+                    // removal + a new todo here; accepted (heuristic
+                    // identity - trace follows the truth via blame).
+                    todo.location.file_path = Some(file_path_name.clone().into());
+                    let ref_hash = todo.ref_hash();
+                    use Event::*;
+                    match line_changes.get(&ref_hash) {
+                        Some(existing) => match (existing, status) {
+                            (Add(_, _), Remove(oid, file_path_name))
+                            | (Remove(_, _), Add(oid, file_path_name)) => {
+                                // Add + Remove => Move
+                                line_changes.insert(ref_hash, Update(oid, file_path_name));
                             }
+                            _ => eprintln!("Multiple Events for commit {:?}", &commit), // Same kind seen twice, keep existing
+                        },
+                        None => {
+                            line_changes.insert(ref_hash, status);
                         }
                     }
                     true
                 }),
             )?;
 
-            for (id, event) in line_changes {
-                events.entry(id).or_default().push(event);
+            for (ref_hash, event) in line_changes {
+                events.entry(ref_hash).or_default().push(event);
             }
         }
 
@@ -255,7 +258,7 @@ impl GitBackend {
 
         revwalk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME | git2::Sort::REVERSE)?;
 
-        let mut todos: HashMap<u32, Todo> = HashMap::new();
+        let mut todos: HashMap<u64, Todo> = HashMap::new();
 
         let repo_path = &self.get_repo_path();
         let parser = &self.parser;
@@ -265,7 +268,7 @@ impl GitBackend {
             .filter_map(|oid_result| oid_result.ok())
             .collect();
 
-        let results: Vec<Result<HashMap<u32, Vec<Event>>>> = oids
+        let results: Vec<Result<HashMap<u64, Vec<Event>>>> = oids
             .par_iter()
             .map(|oid| {
                 let thread_repo = Repository::open(repo_path)?;
@@ -273,20 +276,20 @@ impl GitBackend {
             })
             .collect();
 
-        let mut events: HashMap<u32, Vec<Event>> = HashMap::new();
+        let mut events: HashMap<u64, Vec<Event>> = HashMap::new();
 
         for result in results {
             match result {
                 Ok(commit_events) => {
-                    for (id, evs) in commit_events {
-                        events.entry(id).or_default().extend(evs);
+                    for (ref_hash, evs) in commit_events {
+                        events.entry(ref_hash).or_default().extend(evs);
                     }
                 }
                 Err(e) => eprintln!("Error parsing commit: {:?}", e),
             }
         }
 
-        for (id, events) in events.iter() {
+        for (ref_hash, events) in events.iter() {
             use Event::*;
             let created_datetime = match events.first() {
                 Some(event) => match event {
@@ -316,10 +319,12 @@ impl GitBackend {
                                 Path::new(path).get_filetype_from_name().unwrap(),
                             )
                             .into_iter()
-                            .find(|todo| match todo.id {
-                                Some(TodoIdentifier::Primary(todo_id)) => todo_id == *id,
-                                _ => false,
-                            }) {
+                            .map(|mut todo| {
+                                todo.location.file_path = Some(path.clone().into());
+                                todo
+                            })
+                            .find(|todo| todo.ref_hash() == *ref_hash)
+                        {
                             Some(todo) => todo,
                             None => continue,
                         };
@@ -329,7 +334,6 @@ impl GitBackend {
                                 .single()
                                 .unwrap_or_else(Utc::now),
                         );
-                        t.location.file_path = Some(path.clone().into());
                         t
                     }
                     Add(oid, path) | Update(oid, path) => {
@@ -346,136 +350,25 @@ impl GitBackend {
                                 Path::new(path).get_filetype_from_name().unwrap(),
                             )
                             .into_iter()
-                            .find(|todo| match todo.id {
-                                Some(TodoIdentifier::Primary(todo_id)) => todo_id == *id,
-                                _ => false,
-                            }) {
+                            .map(|mut todo| {
+                                todo.location.file_path = Some(path.clone().into());
+                                todo
+                            })
+                            .find(|todo| todo.ref_hash() == *ref_hash)
+                        {
                             Some(todo) => todo,
                             None => continue,
                         };
                         t.creation_date = Some(created_datetime);
-                        t.location.file_path = Some(path.clone().into());
                         t
                     }
                 },
                 None => continue,
             };
-            todos.insert(*id, todo);
+            todos.insert(*ref_hash, todo);
         }
 
         Ok(todos.into_values().collect::<Vec<_>>().into())
-    }
-
-    /// Build a synthetic unified-diff patch that stages exactly the TODO comment.
-    ///
-    /// Diff spans `[start_line, end_line]`. All other changed lines are ignored.
-    fn build_single_todo_patch(
-        &self,
-        diff: &Diff<'_>,
-        start_line: u32,
-        end_line: u32,
-    ) -> Result<Vec<u8>> {
-        let mut patch: Vec<u8> = Vec::new();
-        let mut lines: Vec<u8> = Vec::new();
-
-        let mut num_additions: u32 = 0;
-        let mut num_deletions: u32 = 0;
-        let mut old_insertion_pos: u32 = end_line;
-
-        diff.foreach(
-            &mut |delta, _| {
-                let index_file = delta.old_file();
-                let workdir_file = delta.new_file();
-
-                let index_path = match index_file.path() {
-                    Some(p) => p.display().to_string(),
-                    None => return false,
-                };
-                let workdir_path = match workdir_file.path() {
-                    Some(p) => p.display().to_string(),
-                    None => return false,
-                };
-
-                let index_oid = index_file.id().to_string();
-                let workdir_oid = workdir_file.id().to_string();
-                let mode = u32::from(workdir_file.mode());
-
-                write!(
-                    &mut patch,
-                    "diff --git i/{} w/{}\nindex {}..{} {:o}\n--- i/{}\n+++ w/{}\n",
-                    index_path,
-                    workdir_path,
-                    &index_oid[..7],
-                    &workdir_oid[..7],
-                    mode,
-                    index_path,
-                    workdir_path,
-                )
-                .unwrap();
-
-                true
-            },
-            None,
-            None,
-            Some(&mut |_delta, _hunk, line| {
-                let in_todo = |n| n >= start_line && n <= end_line;
-                let in_todo_context = |n| n >= start_line - 1 && n <= end_line + 1;
-
-                use git2::DiffLineType::*;
-                match line.origin_value() {
-                    Addition if line.new_lineno().map_or(false, in_todo) => {
-                        num_additions += 1;
-                        lines.push(b'+');
-                        lines.extend_from_slice(line.content());
-                    }
-                    Deletion if line.old_lineno().map_or(false, in_todo) => {
-                        if line.old_lineno().unwrap() < old_insertion_pos {
-                            old_insertion_pos = line.old_lineno().unwrap();
-                        }
-                        num_deletions += 1;
-                        lines.push(b'-');
-                        lines.extend_from_slice(line.content());
-                    }
-                    Context => {
-                        if !line.new_lineno().map_or(false, in_todo_context)
-                            && !line.old_lineno().map_or(false, in_todo_context)
-                        {
-                            return true;
-                        }
-
-                        if line.old_lineno().unwrap() < old_insertion_pos {
-                            old_insertion_pos = line.old_lineno().unwrap();
-                        }
-                        num_additions += 1;
-                        num_deletions += 1;
-                        lines.push(b' ');
-                        lines.extend_from_slice(line.content());
-                    }
-                    _ => return true,
-                }
-
-                true
-            }),
-        )?;
-
-        if num_additions == 0 {
-            return Err(Error::Custom(format!(
-                "TODO at lines {start_line}\u{2013}{end_line} not found in unstaged diff"
-            )));
-        }
-
-        // This is always a single-hunk patch applied to the index, so the
-        // new-file start matches the old-file start: nothing before this
-        // hunk shifts line numbers.
-        write!(
-            &mut patch,
-            "@@ -{0},{1} +{0},{2} @@\n",
-            old_insertion_pos, num_deletions, num_additions,
-        )
-        .unwrap();
-        patch.extend(lines);
-
-        Ok(patch)
     }
 
     /// Parse all TODOs from `rel_path` as it exists in `commit`.
@@ -507,8 +400,6 @@ impl GitBackend {
         let rel_path = self
             .to_repo_relative_path(file_path)
             .unwrap_or_else(|_| file_path.clone());
-
-        let todo_id = todo.id.clone();
 
         // 2. get the git blame for that file path
         let blame = self.repo.blame_file(&rel_path, None)?;
@@ -564,8 +455,7 @@ impl GitBackend {
             for parent in commit.parents() {
                 let parent_todos = self.todos_in_commit_file(&parent, &tracking_path)?;
                 let parent_todo = match parent_todos.iter().find(|t| {
-                    t.id == todo_id
-                        || t.title == current.title
+                    t.title == current.title
                         || t.location.start_line_num == current.location.start_line_num
                 }) {
                     Some(t) => t,
@@ -646,58 +536,13 @@ impl VcsBackend for GitBackend {
         self.revparse_todos(head)
     }
 
-    fn get_todos_for_version(&self, ids: &[u32], version: &str) -> Result<Todos> {
-        let oid = self.repo.revparse_single(&version)?.id();
-        let todos = self.revparse_todos(oid)?;
-        Ok(todos
-            .into_iter()
-            .filter(|todo| match todo.id {
-                Some(TodoIdentifier::Primary(id)) => ids.contains(&id),
-                _ => false,
-            })
-            .collect::<Vec<_>>()
-            .into())
+    fn get_todos_for_version(&self, version: &str) -> Result<Todos> {
+        let oid = self.repo.revparse_single(version)?.id();
+        self.revparse_todos(oid)
     }
 
     fn trace_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
         self.get_history_for_todo(todo)
-    }
-
-    fn stage_todo(&mut self, todo: &mut Todo) -> Result<()> {
-        let file_path = todo
-            .location
-            .file_path
-            .as_ref()
-            .ok_or("no file path on todo")?;
-
-        let diff_path = self.to_repo_relative_path(file_path)?;
-
-        let mut diff_opts = DiffOptions::new();
-        diff_opts.pathspec(diff_path);
-        let workdir_diff = self
-            .repo
-            .diff_index_to_workdir(None, Some(&mut diff_opts))?;
-
-        let patch = self.build_single_todo_patch(
-            &workdir_diff,
-            todo.location.start_line_num as u32,
-            todo.location.end_line_num as u32,
-        )?;
-        let synthetic_diff = Diff::from_buffer(&patch)?;
-        self.repo
-            .apply(&synthetic_diff, ApplyLocation::Index, None)?;
-
-        Ok(())
-    }
-
-    fn stage_file(&mut self, path: &Path) -> Result<()> {
-        let rel_path = self.to_repo_relative_path(path)?;
-
-        let mut index = self.repo.index()?;
-        index.add_path(&rel_path)?;
-        index.write()?;
-
-        Ok(())
     }
 
     fn commit(&mut self, message: &str) -> Result<()> {
@@ -720,7 +565,6 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
-    use crate::provider::FileSystemProvider;
 
     /// Helper to create a test git repository.
     fn create_test_repo() -> TempDir {
@@ -739,24 +583,6 @@ mod tests {
             .expect("failed gpgsign");
 
         dir
-    }
-
-    fn create_local_remote() -> TempDir {
-        let dir = TempDir::new().expect("failed to create remote dir");
-        Repository::init_bare(&dir).expect("failed to init remote");
-        dir
-    }
-
-    fn create_test_repo_with_remote() -> (TempDir, TempDir) {
-        let dir = create_test_repo();
-        let repo = Repository::open(&dir).expect("fail to open repo");
-        let remote_dir = create_local_remote();
-
-        let remote_url = format!("file://{}", remote_dir.path().display());
-        repo.remote("origin", &remote_url)
-            .expect("failed to add remote");
-
-        (dir, remote_dir)
     }
 
     /// Helper to commit a file.
@@ -823,388 +649,11 @@ mod tests {
     }
 
     /// Returns the content of a file as it exists in the HEAD commit tree.
-    fn head_file_content(dir: &Path, filename: &str) -> String {
-        let repo = Repository::open(dir).expect("failed to open repo");
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        let entry = head.tree().unwrap().get_path(Path::new(filename)).unwrap();
-        let blob = entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
-        String::from_utf8_lossy(blob.content()).to_string()
-    }
-
     /// Returns the lines added (+) and removed (-) by the HEAD commit vs its parent.
-    fn head_commit_diff(dir: &Path) -> (Vec<String>, Vec<String>) {
-        let repo = Repository::open(dir).expect("failed to open repo");
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        let parent = head.parent(0).unwrap();
-        let diff = repo
-            .diff_tree_to_tree(
-                Some(&parent.tree().unwrap()),
-                Some(&head.tree().unwrap()),
-                None,
-            )
-            .unwrap();
-        let mut added = Vec::new();
-        let mut removed = Vec::new();
-        diff.foreach(
-            &mut |_, _| true,
-            None,
-            None,
-            Some(&mut |_, _, line| {
-                let s = String::from_utf8_lossy(line.content())
-                    .trim_end()
-                    .to_string();
-                match line.origin() {
-                    '+' => added.push(s),
-                    '-' => removed.push(s),
-                    _ => {}
-                }
-                true
-            }),
-        )
-        .unwrap();
-        (added, removed)
-    }
-
-    // ====== stage_todo / stage_file / commit tests ======
-
-    #[test]
-    fn test_add_todo_single_line_stages_only_the_todo() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(dir.path(), "main.rs", "fn main() {}\n", "Initial");
-
-        // Working tree: TODO (no ID yet) added at line 1, plus an unrelated extra line.
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\nfn main() {}\nfn extra() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let mut todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = &mut todos[0];
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let (added, removed) = head_commit_diff(dir.path());
-        assert_eq!(
-            added,
-            vec!["// TODO #1 Fix bug"],
-            "only the TODO line should be added"
-        );
-        assert!(removed.is_empty(), "nothing should be removed");
-    }
-
-    #[test]
-    fn test_add_todo_multiline_stages_entire_comment_block() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(dir.path(), "main.rs", "fn main() {}\n", "Initial");
-
-        // Working tree: a three-line TODO comment (no ID) at lines 1–3.
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\n// Detail line 1\n// Detail line 2\nfn main() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let (added, removed) = head_commit_diff(dir.path());
-        assert_eq!(
-            added,
-            vec!["// TODO #1 Fix bug", "// Detail line 1", "// Detail line 2"],
-            "all three comment lines should be staged"
-        );
-        assert!(removed.is_empty());
-    }
-
-    #[test]
-    fn test_add_todo_modification_stages_only_the_id_change() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(
-            dir.path(),
-            "main.rs",
-            "// TODO Fix bug\nfn main() {}\n",
-            "Add TODO without ID",
-        );
-
-        // Working tree: unrelated extra line appended; ID will be inserted by stage_todo.
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\nfn main() {}\nfn extra() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let (added, removed) = head_commit_diff(dir.path());
-        assert_eq!(
-            added,
-            vec!["// TODO #1 Fix bug"],
-            "only the new first line should be added"
-        );
-        assert_eq!(
-            removed,
-            vec!["// TODO Fix bug"],
-            "only the old first line should be removed"
-        );
-    }
-
-    #[test]
-    fn test_add_todo_with_preceding_unstaged_additions() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(
-            dir.path(),
-            "main.rs",
-            "fn a() {}\nfn b() {}\nfn c() {}\n",
-            "Initial",
-        );
-
-        // Unrelated fn new() inserted at line 2; TODO (no ID) at line 4.
-        fs::write(
-            dir.path().join("main.rs"),
-            "fn a() {}\nfn new() {}\nfn b() {}\n// TODO #1 Fix bug\nfn c() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let content = head_file_content(dir.path(), "main.rs");
-        let todo_pos = content
-            .find("// TODO #1 Fix bug")
-            .expect("TODO should be present in the committed file");
-        let c_pos = content
-            .find("fn c() {}")
-            .expect("fn c should be present in the committed file");
-        assert!(
-            todo_pos < c_pos,
-            "TODO should be committed before fn c(), got:\n{content}"
-        );
-    }
-
-    #[test]
-    fn test_add_todo_errors_when_source_file_deleted() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(dir.path(), "main.rs", "fn main() {}\n", "Initial");
-
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO Fix bug\nfn main() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-
-        fs::remove_file(dir.path().join("main.rs")).expect("failed to delete file");
-
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        assert!(
-            backend.stage_todo(&mut todo).is_err(),
-            "should return Err when the source file no longer exists"
-        );
-    }
-
-    #[test]
-    fn test_add_todo_errors_when_todo_removed_from_file() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(dir.path(), "main.rs", "fn main() {}\n", "Initial");
-
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO Fix bug\nfn main() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-
-        // Overwrite the file — the TODO comment at line 1 is gone.
-        fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
-
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        assert!(
-            backend.stage_todo(&mut todo).is_err(),
-            "should return Err when the TODO comment has been removed from the file"
-        );
-    }
-
-    #[test]
-    fn test_add_todo_stage_preceding_unrelated_deletion() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(
-            dir.path(),
-            "main.rs",
-            "unrelated_code\ndeleted_when_todo_staged\nfn main() {}\n",
-            "Initial",
-        );
-
-        // Working tree: two old lines removed, TODO (no ID) at line 1.
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\n//\n// more info\nfn main() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let (added, removed) = head_commit_diff(dir.path());
-        assert_eq!(
-            added,
-            vec!["// TODO #1 Fix bug", "//", "// more info"],
-            "only the TODO should be staged"
-        );
-        assert_eq!(
-            removed,
-            vec!["unrelated_code", "deleted_when_todo_staged"],
-            "only the TODO should be staged"
-        );
-    }
-
-    #[test]
-    fn test_add_todo_does_stage_preceding_todo_deletion() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(
-            dir.path(),
-            "main.rs",
-            "// TODO old todo\n//\n// stale info\nfn main() {}\n",
-            "Initial",
-        );
-
-        // Working tree: old TODO replaced with new TODO (no ID yet).
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\n//\n// more info\nfn main() {}\n",
-        )
-        .unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        let (added, removed) = head_commit_diff(dir.path());
-        assert_eq!(
-            added,
-            vec!["// TODO #1 Fix bug", "// more info"],
-            "only the TODO should be staged"
-        );
-        assert_eq!(
-            removed,
-            vec!["// TODO old todo", "// stale info"],
-            "old TODO deletion should be staged, got: {removed:?}"
-        );
-    }
-
-    #[test]
-    fn test_stage_file_and_stage_todo_commit_together() {
-        let (dir, _remote_dir) = create_test_repo_with_remote();
-        commit_file(dir.path(), "main.rs", "fn main() {}\n", "Initial");
-
-        // Working tree: TODO (with ID already assigned) added at line 1.
-        fs::write(
-            dir.path().join("main.rs"),
-            "// TODO #1 Fix bug\nfn main() {}\n",
-        )
-        .unwrap();
-
-        // Simulate `.tdz/ids`: a brand-new, untracked file written by
-        // MergeFileIDStrategy::write_id.
-        let ids_dir = dir.path().join(".tdz");
-        fs::create_dir_all(&ids_dir).unwrap();
-        fs::write(ids_dir.join("ids"), "#1 Fix bug\n").unwrap();
-
-        let fsp = FileSystemProvider::new("TODO", Vec::new());
-        let todos = fsp
-            .parse_file(&dir.path().join("main.rs"))
-            .expect("failed to parse file");
-        let mut todo = todos.into_iter().next().expect("should have a todo");
-
-        let mut backend =
-            GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-
-        backend.stage_todo(&mut todo).expect("stage_todo failed");
-        backend
-            .stage_file(&dir.path().join(".tdz/ids"))
-            .expect("stage_file failed");
-        backend
-            .commit(&format!("chore: add todo {}", todo.display_id()))
-            .expect("commit failed");
-
-        // The TODO line should be part of the commit's diff against main.rs.
-        let (added, removed) = head_commit_diff(dir.path());
-        assert!(
-            added.contains(&"// TODO #1 Fix bug".to_string()),
-            "TODO line should be staged and committed, got added: {added:?}"
-        );
-        assert!(removed.is_empty(), "nothing should be removed from main.rs");
-
-        // The .tdz/ids file should also be present in HEAD with its full content.
-        let ids_content = head_file_content(dir.path(), ".tdz/ids");
-        assert_eq!(
-            ids_content, "#1 Fix bug\n",
-            ".tdz/ids should be committed alongside the TODO"
-        );
+    /// Find a todo by a fragment of its title (fixture titles carry their
+    /// legacy `#N` prefixes, which keep them distinctive across commits).
+    fn get_by_title<'a>(todos: &'a Todos, fragment: &str) -> Option<&'a Todo> {
+        todos.iter().find(|t| t.title.contains(fragment))
     }
 
     #[test]
@@ -1221,7 +670,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Fix this bug\nfn main() {}",
+            "// TODO Fix this bug\nfn main() {}",
             "Add TODO #1",
         );
 
@@ -1229,8 +678,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&1).expect("TODO #1 should exist");
-        assert_eq!(todo.id, Some(TodoIdentifier::Primary(1)));
+        let todo = get_by_title(&todos, "Fix this bug").expect("todo should exist");
         assert_eq!(todo.title, "Fix this bug");
         assert!(todo.creation_date.is_some());
         assert!(todo.completion_date.is_none()); // Not removed
@@ -1243,7 +691,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #2 Fix this\nfn main() {}",
+            "// TODO Fix this\nfn main() {}",
             "Add TODO",
         );
 
@@ -1254,7 +702,7 @@ mod tests {
 
         // The todo should still exist but with a completion_date set
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&2).expect("TODO #2 should exist");
+        let todo = get_by_title(&todos, "Fix this").expect("todo should exist");
         assert!(todo.creation_date.is_some());
         assert!(todo.completion_date.is_some()); // Marked as removed
     }
@@ -1266,7 +714,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #10 First\n// TODO #20 Second\nfn main() {}",
+            "// TODO First\n// TODO Second\nfn main() {}",
             "Add multiple TODOs",
         );
 
@@ -1274,30 +722,11 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 2);
-        let ids: Vec<_> = todos.ids().collect();
-        assert!(ids.contains(&10));
-        assert!(ids.contains(&20));
+        let titles: Vec<_> = todos.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.contains(&"First"));
+        assert!(titles.contains(&"Second"));
     }
 
-    #[test]
-    fn test_git_backend_ignores_references() {
-        let dir = create_test_repo();
-
-        commit_file(
-            dir.path(),
-            "main.rs",
-            "// TODO #5 Primary\n// TODO &5 Reference\nfn main() {}",
-            "Add TODO with reference",
-        );
-
-        let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
-        let todos = backend.get_all_todos().expect("failed to scan");
-
-        // Should only find the primary TODO, not the reference
-        assert_eq!(todos.len(), 1);
-        let todo = todos.get(&5).expect("TODO #5 should exist");
-        assert_eq!(todo.id, Some(TodoIdentifier::Primary(5)));
-    }
 
     #[test]
     fn test_git_backend_extracts_todo_content() {
@@ -1306,7 +735,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #42 (A) Fix bug +urgent\nfn main() {}",
+            "// TODO (A) Fix bug +urgent\nfn main() {}",
             "Add TODO",
         );
 
@@ -1314,7 +743,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&42).expect("TODO #42 should exist");
+        let todo = get_by_title(&todos, "Fix bug").expect("todo should exist");
         assert_eq!(todo.title, "Fix bug");
         assert_eq!(todo.priority, Some('A'));
         assert!(todo.tags.contains(&"urgent".to_string()));
@@ -1327,14 +756,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Before adoption\nfn main() {}",
+            "// TODO Before adoption\nfn main() {}",
             "Add TODO before adoption",
         );
 
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #2 Start here\nfn main() {}",
+            "// TODO Start here\nfn main() {}",
             "Start using todoozy",
         );
         tag_head(dir.path(), "tdz_cutoff");
@@ -1342,7 +771,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #2 Start here\n// TODO #3 After adoption\nfn main() {}",
+            "// TODO Start here\n// TODO After adoption\nfn main() {}",
             "Add TODO after adoption",
         );
 
@@ -1351,12 +780,12 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert!(
-            todos.get(&1).is_none(),
+            get_by_title(&todos, "Before adoption").is_none(),
             "TODO before cutoff should be ignored"
         );
-        assert!(todos.get(&2).is_some(), "cutoff commit should be included");
+        assert!(get_by_title(&todos, "Start here").is_some(), "cutoff commit should be included");
         assert!(
-            todos.get(&3).is_some(),
+            get_by_title(&todos, "After adoption").is_some(),
             "TODO after cutoff should be included"
         );
     }
@@ -1368,14 +797,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Before missing ref\nfn main() {}",
+            "// TODO Before missing ref\nfn main() {}",
             "Add first TODO",
         );
 
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Before missing ref\n// TODO #2 After missing ref\nfn main() {}",
+            "// TODO Before missing ref\n// TODO After missing ref\nfn main() {}",
             "Add second TODO",
         );
 
@@ -1385,23 +814,26 @@ mod tests {
 
         assert_eq!(todos.len(), 2);
         assert!(
-            todos.get(&1).is_some(),
+            get_by_title(&todos, "Before missing ref").is_some(),
             "missing history ref should not hide old TODOs"
         );
         assert!(
-            todos.get(&2).is_some(),
+            get_by_title(&todos, "After missing ref").is_some(),
             "missing history ref should still include new TODOs"
         );
     }
 
     #[test]
-    fn test_git_backend_tracks_latest_todo_location() {
+    // Refs are path + title, so a file move changes the ref: revparse sees
+    // a completion (a.rs) and a creation (b.rs). trace_todo is what
+    // connects the two via blame.
+    fn test_git_backend_move_looks_like_completion_and_creation() {
         let dir = create_test_repo();
 
         commit_file(
             dir.path(),
             "a.rs",
-            "fn old_place() {}\n// TODO #7 Track moved todo\n",
+            "fn old_place() {}\n// TODO Track moved todo\n",
             "Add TODO in original file",
         );
 
@@ -1409,7 +841,7 @@ mod tests {
             dir.path(),
             &[
                 ("a.rs", "fn old_place() {}\n"),
-                ("b.rs", "fn new_place() {}\n\n// TODO #7 Track moved todo\n"),
+                ("b.rs", "fn new_place() {}\n\n// TODO Track moved todo\n"),
             ],
             "Move TODO to new file",
         );
@@ -1417,19 +849,21 @@ mod tests {
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        assert_eq!(todos.len(), 1);
-        let todo = todos.get(&7).expect("TODO #7 should exist");
-        assert!(Path::new(
-            todo.location
-                .file_path
-                .as_deref()
-                .expect("TODO should have a file path")
-        )
-        .ends_with("b.rs"));
-        assert_eq!(todo.location.start_line_num, 3);
-        assert_eq!(todo.location.end_line_num, 3);
-        assert_eq!(todo.title, "Track moved todo");
-        assert!(todo.completion_date.is_none());
+        assert_eq!(todos.len(), 2);
+        let (open, completed): (Vec<_>, Vec<_>) = todos
+            .iter()
+            .partition(|t| t.completion_date.is_none());
+
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].title, "Track moved todo");
+        assert!(Path::new(open[0].location.file_path.as_deref().unwrap()).ends_with("b.rs"));
+        assert_eq!(open[0].location.start_line_num, 3);
+
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].title, "Track moved todo");
+        assert!(
+            Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("a.rs")
+        );
     }
 
     #[test]
@@ -1439,7 +873,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #22 Removed task\nfn main() {}",
+            "// TODO Removed task\nfn main() {}",
             "Add TODO",
         );
 
@@ -1448,12 +882,9 @@ mod tests {
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        let todo = todos
-            .get(&22)
-            .expect("removed TODO should still be returned");
+        let todo = get_by_title(&todos, "Removed task").expect("removed todo should still be returned");
         // Removed TODOs now load successfully from their last seen location
         assert_eq!(todo.title, "Removed task");
-        assert_eq!(todo.id, Some(TodoIdentifier::Primary(22)));
         assert!(todo.creation_date.is_some());
         assert!(todo.completion_date.is_some());
         assert_path_ends_with(&todo.location.file_path, "main.rs");
@@ -1468,7 +899,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 First todo ever\nfn main() {}",
+            "// TODO First todo ever\nfn main() {}",
             "Initial commit with TODO",
         );
 
@@ -1476,7 +907,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1, "should detect TODO in initial commit");
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        let todo = get_by_title(&todos, "First todo ever").expect("todo should exist");
         assert_eq!(todo.title, "First todo ever");
     }
 
@@ -1489,7 +920,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Added later\nfn main() {}",
+            "// TODO Added later\nfn main() {}",
             "Add TODO",
         );
 
@@ -1497,7 +928,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        let todo = get_by_title(&todos, "Added later").expect("todo should exist");
         assert_eq!(todo.title, "Added later");
         assert!(todo.creation_date.is_some());
     }
@@ -1509,7 +940,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Will be removed\nfn main() {}",
+            "// TODO Will be removed\nfn main() {}",
             "Add TODO",
         );
 
@@ -1519,7 +950,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        let todo = get_by_title(&todos, "Will be removed").expect("todo should exist");
         assert!(
             todo.completion_date.is_some(),
             "removed TODO should have completion_date"
@@ -1527,32 +958,40 @@ mod tests {
     }
 
     #[test]
-    fn test_revparse_modified_todo_not_duplicated() {
+    // Refs are path + title, so a title edit changes the ref: revparse sees
+    // a completion and a creation. trace_todo connects the two via blame.
+    fn test_revparse_title_edit_looks_like_completion_and_creation() {
         let dir = create_test_repo();
 
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Original title\nfn main() {}",
+            "// TODO Original title\nfn main() {}",
             "Add TODO",
         );
 
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 (A) Modified title +urgent\nfn main() {}",
+            "// TODO (A) Modified title +urgent\nfn main() {}",
             "Modify TODO",
         );
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        // Should NOT have duplicate entries
-        assert_eq!(todos.len(), 1, "modified TODO should not create duplicates");
-        let todo = todos.get(&1).expect("TODO #1 should exist");
-        // The latest version should be used
-        assert_eq!(todo.title, "Modified title");
-        assert!(todo.completion_date.is_none(), "should still be open");
+        assert_eq!(todos.len(), 2);
+        let (open, completed): (Vec<_>, Vec<_>) = todos
+            .iter()
+            .partition(|t| t.completion_date.is_none());
+
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].title, "Modified title");
+        assert_eq!(open[0].priority, Some('A'));
+        assert_eq!(open[0].tags, vec!["urgent".to_string()]);
+
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].title, "Original title");
     }
 
     #[test]
@@ -1562,14 +1001,14 @@ mod tests {
         commit_file(
             dir.path(),
             "src/lib.rs",
-            "// TODO #1 Has location\nfn foo() {}",
+            "// TODO Has location\nfn foo() {}",
             "Add TODO",
         );
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        let todo = get_by_title(&todos, "Has location").expect("todo should exist");
         assert!(
             todo.location.file_path.is_some(),
             "TODO should have file_path set"
@@ -1591,7 +1030,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 First\n// TODO #2 Second\n// TODO #3 Third\nfn main() {}",
+            "// TODO First\n// TODO Second\n// TODO Third\nfn main() {}",
             "Add multiple TODOs",
         );
 
@@ -1599,9 +1038,9 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 3);
-        assert!(todos.get(&1).is_some());
-        assert!(todos.get(&2).is_some());
-        assert!(todos.get(&3).is_some());
+        assert!(get_by_title(&todos, "First").is_some());
+        assert!(get_by_title(&todos, "Second").is_some());
+        assert!(get_by_title(&todos, "Third").is_some());
     }
 
     #[test]
@@ -1611,7 +1050,7 @@ mod tests {
         commit_file(
             dir.path(),
             "temp.rs",
-            "// TODO #1 In temp file\nfn temp() {}",
+            "// TODO In temp file\nfn temp() {}",
             "Add temp file with TODO",
         );
 
@@ -1632,7 +1071,7 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 1);
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        let todo = get_by_title(&todos, "In temp file").expect("todo should exist");
         assert!(
             todo.completion_date.is_some(),
             "TODO in deleted file should be marked complete"
@@ -1640,13 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn test_revparse_todo_moved_between_files() {
+    // Refs are path + title, so a move between files changes the ref:
+    // revparse sees a completion (old.rs) and a creation (new.rs).
+    fn test_revparse_move_between_files_looks_like_completion_and_creation() {
         let dir = create_test_repo();
 
         commit_file(
             dir.path(),
             "old.rs",
-            "// TODO #1 Moving todo\nfn old() {}",
+            "// TODO Moving todo\nfn old() {}",
             "Add TODO in old.rs",
         );
 
@@ -1654,7 +1095,7 @@ mod tests {
             dir.path(),
             &[
                 ("old.rs", "fn old() {}"),
-                ("new.rs", "// TODO #1 Moving todo\nfn new() {}"),
+                ("new.rs", "// TODO Moving todo\nfn new() {}"),
             ],
             "Move TODO to new.rs",
         );
@@ -1662,12 +1103,20 @@ mod tests {
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        // Moving a TODO (same ID) should result in a single TODO, not a completion + new
-        assert_eq!(todos.len(), 1, "moved TODO should not be duplicated");
-        let todo = todos.get(&1).expect("TODO #1 should exist");
+        assert_eq!(todos.len(), 2);
+        let (open, completed): (Vec<_>, Vec<_>) = todos
+            .iter()
+            .partition(|t| t.completion_date.is_none());
+
+        assert_eq!(open.len(), 1);
+        assert!(open[0].completion_date.is_none());
         assert!(
-            todo.completion_date.is_none(),
-            "moved TODO should not be marked complete"
+            Path::new(open[0].location.file_path.as_deref().unwrap()).ends_with("new.rs")
+        );
+
+        assert_eq!(completed.len(), 1);
+        assert!(
+            Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("old.rs")
         );
     }
 
@@ -1678,14 +1127,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Before cutoff\nfn main() {}",
+            "// TODO Before cutoff\nfn main() {}",
             "Pre-cutoff commit",
         );
 
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #2 At cutoff\nfn main() {}",
+            "// TODO At cutoff\nfn main() {}",
             "Cutoff commit",
         );
         tag_head(dir.path(), "cutoff");
@@ -1693,7 +1142,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #2 At cutoff\n// TODO #3 After cutoff\nfn main() {}",
+            "// TODO At cutoff\n// TODO After cutoff\nfn main() {}",
             "Post-cutoff commit",
         );
 
@@ -1702,15 +1151,15 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert!(
-            todos.get(&1).is_none(),
+            get_by_title(&todos, "Before cutoff").is_none(),
             "TODO from before cutoff should be excluded"
         );
         assert!(
-            todos.get(&2).is_some(),
+            get_by_title(&todos, "At cutoff").is_some(),
             "TODO from cutoff commit should be included"
         );
         assert!(
-            todos.get(&3).is_some(),
+            get_by_title(&todos, "After cutoff").is_some(),
             "TODO after cutoff should be included"
         );
     }
@@ -1724,14 +1173,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Fix bug\nfn main() {}",
+            "// TODO Fix bug\nfn main() {}",
             "Add TODO",
         );
         let sha = head_sha(dir.path());
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = todos.get(&1).expect("TODO #1 should exist").clone();
+        let todo = get_by_title(&todos, "Fix bug").expect("todo should exist").clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 
@@ -1747,7 +1196,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Original title\nfn main() {}",
+            "// TODO Original title\nfn main() {}",
             "Add TODO",
         );
         let sha_a = head_sha(dir.path());
@@ -1755,14 +1204,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 (A) Modified title +urgent\nfn main() {}",
+            "// TODO (A) Modified title +urgent\nfn main() {}",
             "Modify TODO",
         );
         let sha_b = head_sha(dir.path());
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = todos.get(&1).expect("TODO #1 should exist").clone();
+        let todo = get_by_title(&todos, "Modified title").expect("todo should exist").clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 
@@ -1790,7 +1239,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Stable title\nfn main() {}",
+            "// TODO Stable title\nfn main() {}",
             "Add TODO",
         );
         let sha_a = head_sha(dir.path());
@@ -1802,14 +1251,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "fn helper() {}\n// TODO #1 (A) Stable title +urgent\nfn main() {}",
+            "fn helper() {}\n// TODO (A) Stable title +urgent\nfn main() {}",
             "Annotate and shift TODO",
         );
         let sha_b = head_sha(dir.path());
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = todos.get(&1).expect("TODO #1 should exist").clone();
+        let todo = get_by_title(&todos, "Stable title").expect("todo should exist").clone();
         assert_eq!(todo.location.start_line_num, 2);
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
@@ -1834,7 +1283,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Fix bug\nfn main() {}\n",
+            "// TODO Fix bug\nfn main() {}\n",
             "Add TODO",
         );
         let sha_a = head_sha(dir.path());
@@ -1845,7 +1294,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "fn helper() {}\n// TODO #1 Fix bug\nfn main() {}\n",
+            "fn helper() {}\n// TODO Fix bug\nfn main() {}\n",
             "Add helper function",
         );
 
@@ -1853,14 +1302,14 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "fn helper() {}\n// TODO #1 (A) Fixed bug +urgent\nfn main() {}\n",
+            "fn helper() {}\n// TODO (A) Fixed bug +urgent\nfn main() {}\n",
             "Modify TODO",
         );
         let sha_c = head_sha(dir.path());
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = todos.get(&1).expect("TODO #1 should exist").clone();
+        let todo = get_by_title(&todos, "Fixed bug").expect("todo should exist").clone();
         assert_eq!(todo.location.start_line_num, 2);
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
@@ -1885,7 +1334,7 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Fix bug\nfn main() {}",
+            "// TODO Fix bug\nfn main() {}",
             "Add TODO",
         );
         let sha_a = head_sha(dir.path());
@@ -1895,7 +1344,7 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = todos.get(&1).expect("TODO #1 should exist").clone();
+        let todo = get_by_title(&todos, "Fix bug").expect("todo should exist").clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 
@@ -1913,14 +1362,13 @@ mod tests {
         commit_file(
             dir.path(),
             "main.rs",
-            "// TODO #1 Fix bug\nfn main() {}",
+            "// TODO Fix bug\nfn main() {}",
             "Add TODO",
         );
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
 
         let todo = Todo {
-            id: Some(TodoIdentifier::Primary(1)),
             title: "Fix bug".to_string(),
             location: crate::todo::Location {
                 file_path: None,

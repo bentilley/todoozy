@@ -60,8 +60,6 @@ pub fn summary(conf: &config::Config, opts: &SummaryOptions) -> error::Result<Ex
 
 struct SummaryStats {
     total: usize,
-    tracked: usize,
-    untracked: usize,
     by_priority: Vec<(Option<char>, usize)>,
     by_tag: Vec<(String, usize)>,
 }
@@ -69,19 +67,11 @@ struct SummaryStats {
 impl SummaryStats {
     fn from_todos<'a>(todos: impl Iterator<Item = &'a todoozy::todo::Todo>) -> Self {
         let mut total = 0;
-        let mut tracked = 0;
-        let mut untracked = 0;
         let mut priority_counts: HashMap<Option<char>, usize> = HashMap::new();
         let mut tag_counts: HashMap<String, usize> = HashMap::new();
 
         for todo in todos {
             total += 1;
-
-            if todo.id.is_some() {
-                tracked += 1;
-            } else {
-                untracked += 1;
-            }
 
             *priority_counts.entry(todo.priority).or_insert(0) += 1;
 
@@ -105,8 +95,6 @@ impl SummaryStats {
 
         SummaryStats {
             total,
-            tracked,
-            untracked,
             by_priority,
             by_tag,
         }
@@ -117,13 +105,6 @@ fn write_raw(w: &mut impl std::io::Write, stats: &SummaryStats) -> std::io::Resu
     writeln!(w, "Summary")?;
     writeln!(w, "=======")?;
     writeln!(w, "Total todos: {}", stats.total)?;
-
-    if stats.total > 0 {
-        let tracked_pct = (stats.tracked as f64 / stats.total as f64 * 100.0).round() as u32;
-        let untracked_pct = (stats.untracked as f64 / stats.total as f64 * 100.0).round() as u32;
-        writeln!(w, "  Tracked:   {:3} ({}%)", stats.tracked, tracked_pct)?;
-        writeln!(w, "  Untracked: {:3} ({}%)", stats.untracked, untracked_pct)?;
-    }
 
     if !stats.by_priority.is_empty() {
         writeln!(w)?;
@@ -172,8 +153,6 @@ fn write_raw(w: &mut impl std::io::Write, stats: &SummaryStats) -> std::io::Resu
 #[derive(serde::Serialize)]
 struct SummaryOutput {
     total: usize,
-    tracked: usize,
-    untracked: usize,
     by_priority: Vec<PriorityCount>,
     by_tag: Vec<TagCount>,
 }
@@ -194,8 +173,6 @@ impl From<&SummaryStats> for SummaryOutput {
     fn from(stats: &SummaryStats) -> Self {
         SummaryOutput {
             total: stats.total,
-            tracked: stats.tracked,
-            untracked: stats.untracked,
             by_priority: stats
                 .by_priority
                 .iter()
@@ -226,12 +203,11 @@ fn write_json(w: &mut impl std::io::Write, stats: &SummaryStats) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use todoozy::todo::{Location, Todo, TodoIdentifier, TodoInfoBuilder};
+    use todoozy::todo::{Location, Todo, TodoInfoBuilder};
 
-    fn make_todo(id: Option<u32>, priority: Option<char>, tags: Vec<&str>) -> Todo {
+    fn make_todo(priority: Option<char>, tags: Vec<&str>) -> Todo {
         Todo::new(
             TodoInfoBuilder::default()
-                .id(id.map(TodoIdentifier::Primary))
                 .priority(priority)
                 .title("Test todo".to_string())
                 .tags(tags.into_iter().map(String::from).collect())
@@ -276,33 +252,17 @@ mod tests {
         let stats = SummaryStats::from_todos(todos.iter());
 
         assert_eq!(stats.total, 0);
-        assert_eq!(stats.tracked, 0);
-        assert_eq!(stats.untracked, 0);
         assert!(stats.by_priority.is_empty());
         assert!(stats.by_tag.is_empty());
     }
 
     #[test]
-    fn summary_stats_tracked_untracked() {
-        let todos = vec![
-            make_todo(Some(1), Some('A'), vec![]),
-            make_todo(Some(2), Some('B'), vec![]),
-            make_todo(None, Some('C'), vec![]),
-        ];
-        let stats = SummaryStats::from_todos(todos.iter());
-
-        assert_eq!(stats.total, 3);
-        assert_eq!(stats.tracked, 2);
-        assert_eq!(stats.untracked, 1);
-    }
-
-    #[test]
     fn summary_stats_priorities_sorted() {
         let todos = vec![
-            make_todo(Some(1), Some('C'), vec![]),
-            make_todo(Some(2), Some('A'), vec![]),
-            make_todo(Some(3), None, vec![]),
-            make_todo(Some(4), Some('B'), vec![]),
+            make_todo(Some('C'), vec![]),
+            make_todo(Some('A'), vec![]),
+            make_todo(None, vec![]),
+            make_todo(Some('B'), vec![]),
         ];
         let stats = SummaryStats::from_todos(todos.iter());
 
@@ -317,9 +277,9 @@ mod tests {
     #[test]
     fn summary_stats_tags_sorted_by_count() {
         let todos = vec![
-            make_todo(Some(1), Some('A'), vec!["cli", "feature"]),
-            make_todo(Some(2), Some('B'), vec!["cli", "bug"]),
-            make_todo(Some(3), Some('C'), vec!["cli"]),
+            make_todo(Some('A'), vec!["cli", "feature"]),
+            make_todo(Some('B'), vec!["cli", "bug"]),
+            make_todo(Some('C'), vec!["cli"]),
         ];
         let stats = SummaryStats::from_todos(todos.iter());
 
@@ -334,9 +294,9 @@ mod tests {
     #[test]
     fn write_raw_output() {
         let todos = vec![
-            make_todo(Some(1), Some('A'), vec!["cli"]),
-            make_todo(Some(2), Some('A'), vec!["cli"]),
-            make_todo(None, Some('B'), vec!["bug"]),
+            make_todo(Some('A'), vec!["cli"]),
+            make_todo(Some('A'), vec!["cli"]),
+            make_todo(Some('B'), vec!["bug"]),
         ];
         let stats = SummaryStats::from_todos(todos.iter());
 
@@ -346,8 +306,6 @@ mod tests {
 
         assert!(output.contains("Summary"));
         assert!(output.contains("Total todos: 3"));
-        assert!(output.contains("Tracked:"));
-        assert!(output.contains("Untracked:"));
         assert!(output.contains("By Priority"));
         assert!(output.contains("(A)"));
         assert!(output.contains("By Tag"));
@@ -357,8 +315,8 @@ mod tests {
     #[test]
     fn write_json_output() {
         let todos = vec![
-            make_todo(Some(1), Some('A'), vec!["cli"]),
-            make_todo(None, Some('B'), vec!["bug"]),
+            make_todo(Some('A'), vec!["cli"]),
+            make_todo(Some('B'), vec!["bug"]),
         ];
         let stats = SummaryStats::from_todos(todos.iter());
 
@@ -368,8 +326,6 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
 
         assert_eq!(parsed["total"], 2);
-        assert_eq!(parsed["tracked"], 1);
-        assert_eq!(parsed["untracked"], 1);
         assert!(parsed["by_priority"].is_array());
         assert!(parsed["by_tag"].is_array());
     }

@@ -19,21 +19,19 @@ Environment:
 "#;
 
 pub struct TodoEditOptions {
-    pub id: u32,
+    pub id: crate::cli::tdz::TodoID,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
-    let mut id: Option<u32> = None;
+    let mut id: Option<crate::cli::tdz::TodoID> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
             Long("help") => return Ok(Mode::Help(USAGE)),
             Value(val) if id.is_none() => {
-                id = Some(val.parse().map_err(|_| {
-                    error::Error::from(format!("invalid ID '{}'", val.to_string_lossy()))
-                })?);
+                id = Some(val.parse()?);
             }
             _ => return Err(arg.unexpected().into()),
         }
@@ -48,8 +46,8 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 
 pub fn edit(conf: &config::Config, opts: &TodoEditOptions) -> error::Result<ExitCode> {
     let todo = crate::cli::tdz::Tdz::open(&conf)?
-        .get_todo(&crate::cli::tdz::TodoID::Legacy(opts.id))?
-        .ok_or_else(|| format!("Todo #{} not found", &opts.id))?;
+        .get_todo(&opts.id)?
+        .ok_or_else(|| format!("Todo {} not found", &opts.id))?;
 
     let editor_cmd = todo.editor_command().map_err(|e| format!("{}", e))?;
 

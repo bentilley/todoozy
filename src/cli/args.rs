@@ -456,7 +456,7 @@ mod tests {
     fn todo_get_basic() {
         let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "get", "54"]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Legacy(54));
+            assert_eq!(opts.id, TodoID("54".to_string()));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -469,7 +469,7 @@ mod tests {
             "tdz", "todo", "get", "54", "--format", "json",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Legacy(54));
+            assert_eq!(opts.id, TodoID("54".to_string()));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -482,7 +482,7 @@ mod tests {
             "tdz", "todo", "get", "42", "--format", "raw",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Legacy(42));
+            assert_eq!(opts.id, TodoID("42".to_string()));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -495,7 +495,7 @@ mod tests {
             "tdz", "todo", "get", "--format", "json", "54",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Legacy(54));
+            assert_eq!(opts.id, TodoID("54".to_string()));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -508,7 +508,7 @@ mod tests {
             "tdz", "todo", "get", "a1b2c3d4",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Hash("a1b2c3d4".to_string()));
+            assert_eq!(opts.id, TodoID("a1b2c3d4".to_string()));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -521,7 +521,7 @@ mod tests {
             "tdz", "todo", "get", "a1b2c3d4", "--format", "json",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Hash("a1b2c3d4".to_string()));
+            assert_eq!(opts.id, TodoID("a1b2c3d4".to_string()));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -534,7 +534,7 @@ mod tests {
             "tdz", "todo", "get", "--format", "json", "a1b2c3d4",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.id, TodoID::Hash("a1b2c3d4".to_string()));
+            assert_eq!(opts.id, TodoID("a1b2c3d4".to_string()));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -563,7 +563,7 @@ mod tests {
     fn todo_trace_basic() {
         let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "trace", "123"]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(opts)))) = result {
-            assert_eq!(opts.id, 123);
+            assert_eq!(opts.id, TodoID("123".to_string()));
         } else {
             panic!("expected Ok(Cli(Todo(Trace)))");
         }
@@ -579,15 +579,6 @@ mod tests {
     fn todo_trace_invalid_id_returns_error() {
         let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "trace", "xyz"]));
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn todo_add_returns_cli_mode() {
-        let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "add", "--all"]));
-        assert!(matches!(
-            result,
-            Ok(Mode::Cli(Command::Todo(TodoCommand::Add(_))))
-        ));
     }
 
     #[test]
