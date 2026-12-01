@@ -4,11 +4,6 @@ use super::error;
 use std::process::ExitCode;
 use todoozy::provider::{FileSystemProvider, Provider};
 
-// TODO (C) Implement lint --fix +hash-refactor
-//
-// --fix currently only reports. It should strip legacy `#<n>`/`&<n>` tokens
-// from the TODO line in source files.
-
 // TODO (D) Flag todos with multiple priorities +hash-refactor
 //
 // Priority is the only single-valued token: `(A) ... (C)` silently keeps
@@ -21,7 +16,8 @@ pub const USAGE: &str = r#"Validate todo structure
 Usage: tdz lint [OPTIONS]
 
 Options:
-    --fix   Auto-fix issues where possible (not yet implemented)
+    --fix   Auto-fix issues where possible (strips legacy `#<n>`/`&<n>`
+            tokens from TODO lines; duplicate titles must be fixed by hand)
     --help  Print help
 
 Checks for:
@@ -72,11 +68,82 @@ fn has_legacy_token(title: &str) -> bool {
     }
 }
 
+/// Strip the legacy `#<n>`/`&<n>` token from a TODO source line. Scans
+/// the words after the todo token (skipping e.g. a priority) and removes
+/// the first one shaped like `#<digits>`/`&<digits>`, plus surrounding
+/// whitespace. Returns the modified line, or None if no token matched.
+fn strip_legacy_token(line: &str, todo_token: &str) -> Option<String> {
+    let after = line.find(todo_token)? + todo_token.len();
+    let rest = &line[after..];
+    let mut search = 0;
+    while search < rest.len() {
+        let word_start = search + rest[search..].find(|c: char| !c.is_whitespace())?;
+        let word_len = rest[word_start..]
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(rest.len() - word_start);
+        let word_end = word_start + word_len;
+        let word = &rest[word_start..word_end];
+        let mut chars = word.chars();
+        if matches!(chars.next(), Some('#') | Some('&'))
+            && chars.next().is_some_and(|c| c.is_ascii_digit())
+        {
+            // Remove the word and any whitespace run after it; if nothing
+            // follows, trim the whitespace before it instead.
+            let mut end = word_end;
+            while end < rest.len() && rest.as_bytes()[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            let mut out = String::with_capacity(line.len());
+            out.push_str(&line[..after]);
+            if end == rest.len() {
+                out.push_str(rest[..word_start].trim_end());
+            } else {
+                out.push_str(&rest[..word_start]);
+                out.push_str(&rest[end..]);
+            }
+            return Some(out);
+        }
+        search = word_end;
+    }
+    None
+}
+
+/// Apply `strip_legacy_token` to the given 1-indexed lines of a file.
+/// Returns the number of lines actually fixed.
+fn fix_file(path: &std::path::Path, lines: &[usize], todo_token: &str) -> error::Result<usize> {
+    let content = std::fs::read_to_string(path)?;
+    let mut fixed = 0;
+    let mut out = String::with_capacity(content.len());
+    for (idx, line) in content.split_inclusive('\n').enumerate() {
+        let line_num = idx + 1;
+        let (body, ending) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        if lines.contains(&line_num) {
+            if let Some(stripped) = strip_legacy_token(body, todo_token) {
+                out.push_str(&stripped);
+                out.push_str(ending);
+                fixed += 1;
+                continue;
+            }
+            eprintln!("warning: no legacy token found on {}:{}", path.display(), line_num);
+        }
+        out.push_str(line);
+    }
+    if fixed > 0 {
+        std::fs::write(path, out)?;
+    }
+    Ok(fixed)
+}
+
 pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode> {
-    let todos =
-        FileSystemProvider::new(&conf.get_todo_token(), conf.exclude.clone()).get_todos()?;
+    let todo_token = conf.get_todo_token();
+    let todos = FileSystemProvider::new(&todo_token, conf.exclude.clone()).get_todos()?;
 
     let mut issues = 0;
+    let mut legacy_lines: std::collections::HashMap<std::path::PathBuf, Vec<usize>> =
+        std::collections::HashMap::new();
 
     for todo in todos.iter() {
         if has_legacy_token(&todo.title) {
@@ -85,7 +152,24 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
                 todo.location, todo.title
             );
             issues += 1;
+            if opts.fix {
+                if let Some(path) = &todo.location.file_path {
+                    legacy_lines
+                        .entry(path.clone())
+                        .or_default()
+                        .push(todo.location.start_line_num);
+                }
+            }
         }
+    }
+
+    if opts.fix && !legacy_lines.is_empty() {
+        let mut fixed = 0;
+        for (path, lines) in &legacy_lines {
+            fixed += fix_file(path, lines, &todo_token)?;
+        }
+        eprintln!("Fixed {} legacy ID token(s)", fixed);
+        issues -= fixed;
     }
 
     // Identical titles in one file share a ref.
@@ -114,10 +198,6 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
         }
     }
 
-    if issues > 0 && opts.fix {
-        eprintln!("--fix is not yet implemented");
-    }
-
     Ok(if issues == 0 {
         ExitCode::SUCCESS
     } else {
@@ -136,5 +216,36 @@ mod tests {
         assert!(!has_legacy_token("fix the bug"));
         assert!(!has_legacy_token("# comment without digits"));
         assert!(!has_legacy_token(""));
+    }
+
+    #[test]
+    fn test_strip_legacy_token() {
+        // Token right after the todo token.
+        assert_eq!(
+            strip_legacy_token("// TODO #77 fix the bug +cli", "TODO"),
+            Some("// TODO fix the bug +cli".to_string())
+        );
+        // Token after a priority.
+        assert_eq!(
+            strip_legacy_token("// TODO (C) &7 reference", "TODO"),
+            Some("// TODO (C) reference".to_string())
+        );
+        // Token at end of line: preceding whitespace is trimmed.
+        assert_eq!(
+            strip_legacy_token("# TODO do the thing #3", "TODO"),
+            Some("# TODO do the thing".to_string())
+        );
+        // Non-digit # words and digit-having words elsewhere are left alone.
+        assert_eq!(
+            strip_legacy_token("// TODO fix #hashtag and code42 things", "TODO"),
+            None
+        );
+        // No todo token on the line.
+        assert_eq!(strip_legacy_token("// just a #1 comment", "TODO"), None);
+        // Custom todo token.
+        assert_eq!(
+            strip_legacy_token("// FIXME #9 later", "FIXME"),
+            Some("// FIXME later".to_string())
+        );
     }
 }
