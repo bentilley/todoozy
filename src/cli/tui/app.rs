@@ -125,6 +125,25 @@ pub struct App {
     tdz: Tdz,
 }
 
+// TODO (B) Progressive TUI load with background tracing +tui +vcs +hash-refactor
+//
+// Replace this synchronous load with a staged pipeline so the TUI is
+// interactive immediately and enriches itself in the background:
+//
+//   1. Open the TUI instantly, kicking off the filesystem scan on a worker
+//      thread (plus a parallel VCS history scan, only if requested).
+//   2. Stream todos into the list as the scanner finds them (channel +
+//      non-blocking event poll in `run`, which currently blocks on
+//      `event::read()`).
+//   3. Once an fs todo lands, queue it for background `trace_todo` to
+//      hydrate created_at/completed_at for display. Todos from the VCS scan
+//      already carry this info; only fs todos need tracing. Trace work
+//      should be cancellable/deprioritised on refresh and parallelisable
+//      (rayon is already a dep).
+//
+// Open questions: how dates render while pending (placeholder vs. blank),
+// and whether trace results should re-sort/re-filter the list or only
+// update the selected item's detail pane.
 impl App {
     pub fn new(config: Config) -> Result<Self, Box<dyn std::error::Error>> {
         // Start up admin

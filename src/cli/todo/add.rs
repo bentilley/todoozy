@@ -6,6 +6,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use todoozy::todo::Todo;
 
+// TODO (A) Delete ID assignment; optionally repurpose as comment writer +hash-refactor
+//
+// With `#<id>`s gone there is nothing to assign. Either remove the command,
+// or repurpose it: `tdz todo add "title" --file f` writes a plain TODO
+// comment. Decision pending.
 pub const USAGE: &str = r#"Add untracked todos (assign IDs)
 
 Usage: tdz todo add [OPTIONS]

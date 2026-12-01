@@ -6,6 +6,11 @@ use crate::cli::config;
 use crate::cli::error;
 use crate::cli::tdz::TodoID;
 
+// TODO (C) Add `tdz todo done` as remove sugar with optional --commit +hash-refactor
+//
+// `tdz todo done <ref> [--commit]` removes the comment; --commit records
+// "Complete todo <ref>: <title>" so refs land in commit messages, feeding
+// `git log --grep` and giving history human context. Commit stays opt-in.
 pub const USAGE: &str = r#"Delete a todo comment from its source file
 
 Usage: tdz todo remove <ID>

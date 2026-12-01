@@ -6,6 +6,12 @@ use std::process::ExitCode;
 use todoozy::todo::filter;
 use todoozy::todo::sort;
 
+// TODO (C) Positional filter arguments +hash-refactor
+//
+// `tdz todo list +billing src/auth fix` as shorthand for -f expressions.
+// Token shape determines the filter: `+tag`, `key:value` metadata, an
+// existing path/prefix, otherwise a title substring. Multiple positionals
+// AND together; -f remains for complex expressions.
 pub const USAGE: &str = r#"List todos in compact table format
 
 Usage: tdz todo list [OPTIONS]

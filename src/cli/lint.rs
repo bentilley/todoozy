@@ -5,6 +5,11 @@ use std::process::ExitCode;
 use todoozy::provider::{FileSystemProvider, Provider};
 use todoozy::todo::LinkingWarning;
 
+// TODO (B) Rework checks for hash refs +hash-refactor
+//
+// Drop duplicate-ID and orphan-reference checks. Add:
+//   - duplicate titles within a file (produce salted, drift-prone refs)
+//   - legacy `#<n>`/`&<n>` tokens after the TODO token (--fix strips them)
 pub const USAGE: &str = r#"Validate todo structure
 
 Usage: tdz lint [OPTIONS]

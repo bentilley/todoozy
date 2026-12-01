@@ -6,6 +6,12 @@ use crate::cli::tdz::TodoID;
 use std::process::ExitCode;
 use todoozy::todo::TodoIdentifier;
 
+// TODO (B) Support `+name` group addressing with a merged group view +hash-refactor
+//
+// `tdz todo get +billing` shows a synthetic todo merging all members with
+// that tag: locations listed, descriptions merged under `## <title>`
+// subtitles, tags unioned. Reuse Todo::display_merged_* (currently backing
+// `&<id>` references, which this replaces).
 pub const USAGE: &str = r#"Show full details for a specific todo
 
 Usage: tdz todo get [OPTIONS] <ID>
@@ -27,6 +33,10 @@ pub struct TodoGetOptions {
     pub version: Option<String>,
 }
 
+// TODO (C) Bare `tdz todo get` opens an interactive fuzzy picker +hash-refactor
+//
+// Lists refs + titles for selection, prints the chosen todo. For quick
+// terminal use; the TUI remains the richer interface.
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 

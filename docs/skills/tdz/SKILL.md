@@ -35,6 +35,12 @@ TODO [#ID] [(PRIORITY)] TITLE [+tag ...] [key:value ...]
 | Metadata   | `key:value`                | e.g. `assignee:john`; keys starting `_` reserved  |
 | Body       | following comment lines    | Continuation comment lines become the description |
 
+Words that look like syntax (`+tags`, `key:value` metadata) are only special
+as bare words. To include one literally in a title or description, wrap it in
+backticks — it is kept like a Markdown code span: `` `+billing` `` stays in
+the title instead of becoming a tag. Tag names may contain any characters
+except whitespace, backticks, and colons.
+
 Examples:
 
 ```rust

@@ -10,6 +10,20 @@ use todoozy::todo::{
     Todo, Todos,
 };
 
+// TODO (A) Replace TodoID with an Address enum + resolution pipeline +hash-refactor
+//
+// CLI <ID> arguments resolve in order:
+//   1. RefPrefix(String)  - unique hash prefix in the current snapshot;
+//      ambiguous prefixes error listing candidates (providers should return
+//      candidate lists, not first-match).
+//   2. PathLine(PathBuf, usize) - `src/main.rs:42`, first-class everywhere.
+//   3. TagGroup(String)   - `+name` renders the merged group view.
+// Identical refs (duplicate titles in one file) degrade, not break:
+// lookups return the first match + warn; mutating commands refuse and
+// suggest path:line.
+// No legacy numeric support: `#<id>`s are dropped as a breaking change.
+// With --all, resolution repeats against VCS-history todos (incl. completed).
+// This struct's `id_strategy` field also goes away with the id module.
 #[derive(Debug, PartialEq)]
 pub enum TodoID {
     Legacy(u32),

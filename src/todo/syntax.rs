@@ -4,7 +4,7 @@ use nom::{
     branch::alt,
     bytes::complete::{is_not, tag, take_until},
     character::complete::{
-        alphanumeric1, digit1, line_ending, multispace1, one_of, space0, space1,
+        digit1, line_ending, multispace1, one_of, space0, space1,
     },
     combinator::{opt, recognize},
     error::{ErrorKind, ParseError},
@@ -38,6 +38,11 @@ impl<I: std::fmt::Debug> std::fmt::Display for Error<I> {
     }
 }
 
+// TODO (A) Drop `#<id>`/`&<id>` from the grammar +hash-refactor
+//
+// Breaking change, no legacy tolerance: delete this parser and the
+// TodoIdentifier type. `#42`/`&42` in existing comments become plain title
+// text (lint --fix strips them).
 fn identifier(i: &str) -> IResult<&str, TodoIdentifier, Error<&str>> {
     let (i, _) = space0(i)?;
     let (i, prefix) = alt((tag("#"), tag("&")))(i)?;
@@ -73,7 +78,9 @@ enum Word<'a> {
 
 fn todo_tag(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
     let (i, _) = space0(i)?;
-    let (i, t) = preceded(tag("+"), alphanumeric1)(i)?;
+    // Greedy up to whitespace, reserving the syntax-significant chars:
+    // backtick (raw strings) and colon (metadata).
+    let (i, t) = preceded(tag("+"), is_not(" \t\r\n`:"))(i)?;
     Ok((i, Word::Tag(t)))
 }
 

@@ -596,6 +596,21 @@ impl GitBackend {
                 break;
             }
 
+            // TODO (C) Add a --follow fuzzy fallback for this dead-end +trace +hash-refactor
+            //
+            // "No parent has this todo" can be wrong: if the todo's title,
+            // line, and/or path all changed in the same commit, the parent
+            // match above fails and we misidentify `commit` as the creation
+            // commit. A --follow flag should instead engage a fallback here:
+            // use the commit<->parent diff to bound the search (rename
+            // detection via diff.find_similar(), plus todos parsed from only
+            // the files the diff touches), score candidates by title/body
+            // similarity + path relationship, and continue the walk through
+            // the best candidate above a threshold. Ambiguous matches should
+            // stop and report rather than guess. Fuzzy hops must be annotated
+            // with their confidence in trace output, and the flag stays off
+            // by default so plain trace only reports what blame supports.
+            //
             // 7. If no parent has this todo, `commit` is the one that created
             //    it and we're done. Otherwise go back to 5. with the commit
             //    and line found above as the new target.

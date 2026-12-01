@@ -8,6 +8,15 @@ CLI for managing todo comment based project management.
 >
 > - something special or unusual, especially something unusually bad
 
+<!-- TODO (B) Rewrite docs for hash refs +hash-refactor
+
+Breaking change: drop the #ID/&ref syntax sections and numeric-ID examples;
+document ref addressing (hash prefix, path:line, `+tag` group view), the UX
+conveniences (positional list filters, bare-get picker, todo done), the
+widened tag charset, and non-VCS degradation (live-todo features work, no
+history features or dates).
+-->
+
 ## Features
 
 - **Multi-language support** - Parse TODO comments from 25+ languages including
@@ -132,6 +141,21 @@ TODO [#ID] [(PRIORITY)] TITLE [+tag] [key:value]
 
 Creation and completion dates are tracked automatically via version control,
 not written into the comment.
+
+### Special characters
+
+Words that look like syntax — `+tags`, `key:value` metadata, `#`/`&`
+references — are only special when they appear as bare words. Wrap a word in
+backticks to include it in the title or description literally:
+
+```rust
+// TODO (B) Update the `+billing` migration guide docs:internal
+```
+
+Here `` `+billing` `` stays part of the title (backticks included, like
+Markdown code spans) instead of becoming a tag, while `docs:internal` is
+still parsed as metadata. Tag names may contain any characters except
+whitespace, backticks, and colons.
 
 ### Examples
 

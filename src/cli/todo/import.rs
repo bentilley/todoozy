@@ -4,6 +4,9 @@ use crate::cli::config;
 use crate::cli::error;
 use std::process::ExitCode;
 
+// TODO (A) Delete this command +hash-refactor
+//
+// Nothing to import into once the store is deleted.
 pub const USAGE: &str = r#"Restore the todo store from VCS history
 
 Usage: tdz todo import

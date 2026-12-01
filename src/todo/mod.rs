@@ -22,6 +22,11 @@ use std::hash::{Hash, Hasher};
 pub use error::Result;
 pub use syntax::{TodoInfo, TodoInfoBuilder};
 
+// TODO (A) Delete TodoIdentifier and Todo.id +hash-refactor
+//
+// Identity is derived via ref_hash(), never stored on the todo. Also drops
+// Todo::references and the `&<id>` merging machinery (replaced by tag
+// groups; display_merged_* gets reused for the group view).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TodoIdentifier {
     Primary(u32),
@@ -599,6 +604,13 @@ impl std::fmt::Display for LinkingWarning {
 }
 
 #[derive(Clone)]
+// TODO (A) Rekey Todos on ref string instead of u32 +hash-refactor
+//
+// Includes reworking with_hash_ids, the From<HashMap> impls, and the
+// reference-merging logic keyed on legacy IDs. Must tolerate ref
+// collisions (identical titles in one file): never silently drop a
+// colliding todo - listings show all, lookups return first + warn,
+// mutating commands refuse and suggest path:line.
 pub struct Todos {
     imported: HashMap<u32, Todo>,
     unimported: Vec<Todo>,

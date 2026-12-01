@@ -20,6 +20,12 @@ pub use git::CommitMetadata;
 /// This trait allows for different VCS implementations (git, hg, svn)
 /// to provide TODO history information. Each implementation defines its
 /// own metadata type via the associated `Meta` type.
+// TODO (A) Rekey history lookups on refs, not u32 IDs +hash-refactor
+//
+// get_todo_for_version / get_todos_for_version become ref-based (hash prefix
+// and revision are orthogonal), unblocking `tdz todo get <hash> --version`,
+// which today errors "--version only supports legacy numeric IDs".
+// Provider::get_todo (provider/mod.rs) changes likewise.
 pub trait VcsBackend: Send {
     /// Scan the entire VCS history for all TODOs
     fn get_all_todos(&self) -> Result<Todos>;
