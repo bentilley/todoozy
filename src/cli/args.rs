@@ -460,7 +460,7 @@ mod tests {
     fn todo_get_basic() {
         let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "get", "54"]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("54".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("54".to_string())));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -473,7 +473,7 @@ mod tests {
             "tdz", "todo", "get", "54", "--format", "json",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("54".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("54".to_string())));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -486,7 +486,7 @@ mod tests {
             "tdz", "todo", "get", "42", "--format", "raw",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("42".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("42".to_string())));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -499,7 +499,7 @@ mod tests {
             "tdz", "todo", "get", "--format", "json", "54",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("54".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("54".to_string())));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -512,7 +512,7 @@ mod tests {
             "tdz", "todo", "get", "a1b2c3d4",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("a1b2c3d4".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("a1b2c3d4".to_string())));
             assert_eq!(opts.format, OutputFormat::Raw);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -525,7 +525,7 @@ mod tests {
             "tdz", "todo", "get", "a1b2c3d4", "--format", "json",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("a1b2c3d4".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("a1b2c3d4".to_string())));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -538,7 +538,7 @@ mod tests {
             "tdz", "todo", "get", "--format", "json", "a1b2c3d4",
         ]));
         if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
-            assert_eq!(opts.addr, Address::Ref("a1b2c3d4".to_string()));
+            assert_eq!(opts.addr, Some(Address::Ref("a1b2c3d4".to_string())));
             assert_eq!(opts.format, OutputFormat::Json);
         } else {
             panic!("expected Ok(Cli(Todo(Get)))");
@@ -552,9 +552,13 @@ mod tests {
     }
 
     #[test]
-    fn todo_get_missing_id_returns_error() {
+    fn todo_get_missing_id_uses_picker() {
         let result = parse_args(lexopt::Parser::from_iter(["tdz", "todo", "get"]));
-        assert!(result.is_err());
+        if let Ok(Mode::Cli(Command::Todo(TodoCommand::Get(opts)))) = result {
+            assert_eq!(opts.addr, None);
+        } else {
+            panic!("expected Ok(Cli(Todo(Get))) with no address");
+        }
     }
 
     #[test]

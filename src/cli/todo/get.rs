@@ -3,6 +3,7 @@ use crate::cli::address;
 use crate::cli::args::{Command, Mode};
 use crate::cli::config;
 use crate::cli::error;
+use std::io::Write;
 use std::process::ExitCode;
 use todoozy::todo::address::Address;
 use todoozy::todo::Todo;
@@ -12,7 +13,8 @@ pub const USAGE: &str = r#"Show full details for a specific todo
 Usage: tdz todo get [OPTIONS] <ADDRESS>
 
 Arguments:
-    <ADDRESS>    Ref prefix, path:line, or +tag (merged group view)
+    <ADDRESS>    Ref prefix, path:line, or +tag (merged group view).
+                 Omit to pick a todo interactively using fzf.
 
 Options:
     -a, --all              Search VCS history if not found in filesystem
@@ -23,16 +25,13 @@ Options:
 "#;
 
 pub struct TodoGetOptions {
-    pub addr: Address,
+    /// `None` opens the interactive picker (requires fzf on PATH).
+    pub addr: Option<Address>,
     pub format: OutputFormat,
     pub include_completed: bool,
     pub version: Option<String>,
 }
 
-// TODO (C) Bare `tdz todo get` opens an interactive fuzzy picker +hash-refactor
-//
-// Lists refs + titles for selection, prints the chosen todo. For quick
-// terminal use; the TUI remains the richer interface.
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
@@ -54,8 +53,6 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
         }
     }
 
-    let addr = addr.ok_or_else(|| error::Error::from("missing ADDRESS argument"))?;
-
     Ok(Mode::Cli(Command::Todo(TodoCommand::Get(TodoGetOptions {
         addr,
         format,
@@ -67,8 +64,12 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCode> {
     let tdz = crate::cli::tdz::Tdz::open(conf)?;
 
+    let Some(addr) = &opts.addr else {
+        return get_interactive(&tdz, opts);
+    };
+
     // Tag groups: merged view over the snapshot (or history with --all).
-    if let Address::TagGroup(tag) = &opts.addr {
+    if let Address::TagGroup(tag) = addr {
         if opts.version.is_some() {
             return Err("--version is not supported for tag groups".into());
         }
@@ -84,14 +85,14 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
     }
 
     let matches = if let Some(ref version) = opts.version {
-        tdz.find_for_version(&opts.addr, version)?
+        tdz.find_for_version(addr, version)?
     } else if opts.include_completed {
-        tdz.find(&opts.addr)?
+        tdz.find(addr)?
     } else {
-        tdz.find_current(&opts.addr)?
+        tdz.find_current(addr)?
     };
 
-    let (todo, warning) = match address::resolve_for_read(&opts.addr, matches)? {
+    let (todo, warning) = match address::resolve_for_read(addr, matches)? {
         Some(resolved) => resolved,
         None => {
             let hint = if !opts.include_completed && opts.version.is_none() {
@@ -99,7 +100,7 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
             } else {
                 ""
             };
-            return Err(format!("Todo '{}' not found{}", opts.addr, hint).into());
+            return Err(format!("Todo '{}' not found{}", addr, hint).into());
         }
     };
     if let Some(warning) = warning {
@@ -112,6 +113,130 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
     };
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// Bare `tdz todo get`: pick a todo interactively via fzf, then show it.
+/// For quick terminal use; the TUI remains the richer interface.
+fn get_interactive(tdz: &crate::cli::tdz::Tdz, opts: &TodoGetOptions) -> error::Result<ExitCode> {
+    if opts.version.is_some() {
+        return Err("--version requires an ADDRESS".into());
+    }
+
+    let mut todos: Vec<Todo> = if opts.include_completed {
+        // Fall back to the worktree snapshot when history is unavailable.
+        match tdz.get_all_todos() {
+            Ok(all) => all.into_iter().collect(),
+            Err(_) => tdz.get_current_todos()?.into_iter().collect(),
+        }
+    } else {
+        tdz.get_current_todos()?.into_iter().collect()
+    };
+    if todos.is_empty() {
+        return Err("No todos found".into());
+    }
+    // Stable, scannable initial order (fzf reorders by match score anyway).
+    todos.sort_by_key(|t| t.location.to_string());
+
+    let index = match pick_todo(&todos)? {
+        Some(index) => index,
+        // Cancelled / no match: mirror fzf's exit-code convention.
+        None => return Ok(ExitCode::from(130)),
+    };
+
+    match opts.format {
+        OutputFormat::Raw => print_raw(&todos[index], None),
+        OutputFormat::Json => print_json(&todos[index], None),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Run `fzf` over `todos`; returns the index of the chosen todo, or `None`
+/// if the user cancelled (Esc) or accepted with no match.
+///
+/// Entries are `<ref>\t<title> (location)`; the selected line is mapped
+/// back to its todo by ref, so duplicate titles can't misroute.
+fn pick_todo(todos: &[Todo]) -> error::Result<Option<usize>> {
+    let fzf = find_fzf().ok_or_else(|| {
+        "no picker available: install fzf (https://github.com/junegunn/fzf), \
+         or address a todo by ref, path:line, or +tag"
+            .to_string()
+    })?;
+
+    let mut child = std::process::Command::new(&fzf)
+        .args(["--delimiter", "\t", "--with-nth", "1,2", "--height=~100%"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to launch fzf: {}", e))?;
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin is piped");
+        for todo in todos {
+            writeln!(stdin, "{}", todo_picker_label(todo))
+                .map_err(|e| format!("failed to send todos to fzf: {}", e))?;
+        }
+    }
+    // Drop our handle so fzf sees EOF and shows the picker.
+    child.stdin.take();
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to run fzf: {}", e))?;
+
+    if !output.status.success() {
+        // 130 = Esc, 1 = accepted with no selection: cancellation, not error.
+        match output.status.code() {
+            Some(1) | Some(130) => return Ok(None),
+            Some(2) => return Err("fzf could not open a terminal for its UI".into()),
+            code => return Err(format!("fzf exited with {:?}", code).into()),
+        }
+    }
+
+    let chosen = String::from_utf8_lossy(&output.stdout);
+    let line = match chosen.lines().next() {
+        Some(line) if !line.is_empty() => line,
+        _ => return Ok(None),
+    };
+    let ref_prefix = line.split('\t').next().unwrap_or_default();
+    Ok(todos.iter().position(|t| t.display_ref(16) == ref_prefix))
+}
+
+/// One fzf entry for a todo: `<ref>\t<title> [+tags] (location)`. The ref comes first so the
+/// selected line can be mapped back unambiguously.
+fn todo_picker_label(todo: &Todo) -> String {
+    let tags = todo.display_tags();
+    if tags.is_empty() {
+        format!(
+            "{}\t{} ({})",
+            todo.display_ref(16),
+            todo.title,
+            todo.location
+        )
+    } else {
+        format!(
+            "{}\t{} {} ({})",
+            todo.display_ref(16),
+            todo.title,
+            tags,
+            todo.location
+        )
+    }
+}
+
+/// Locate an `fzf` binary on PATH (also `fzf.exe` on Windows).
+fn find_fzf() -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join("fzf");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        if candidate.with_extension("exe").is_file() {
+            return Some(candidate.with_extension("exe"));
+        }
+    }
+    None
 }
 
 fn print_raw(todo: &todoozy::todo::Todo, version: Option<&str>) {
@@ -301,6 +426,51 @@ fn write_json(
 mod tests {
     use super::*;
     use todoozy::todo::{Location, Metadata, Todo, TodoInfoBuilder};
+
+    #[test]
+    fn picker_label_starts_with_full_ref() {
+        let todo = Todo::new(
+            TodoInfoBuilder::default()
+                .priority(Some('C'))
+                .title("Some todo".to_string())
+                .build()
+                .unwrap(),
+            Location::new(Some("src/x.rs".to_string()), 3, 3),
+        );
+        let label = todo_picker_label(&todo);
+        let mut parts = label.splitn(2, '\t');
+        let ref_part = parts.next().unwrap();
+        assert_eq!(ref_part, todo.display_ref(16));
+        assert_eq!(ref_part.len(), 16);
+        assert!(parts.next().unwrap().starts_with("Some todo"));
+        assert!(label.ends_with("(src/x.rs:3)"));
+    }
+
+    #[test]
+    fn picker_label_includes_tags() {
+        let todo = Todo::new(
+            TodoInfoBuilder::default()
+                .title("Some todo".to_string())
+                .tags(vec!["feature".to_string(), "urgent".to_string()])
+                .build()
+                .unwrap(),
+            Location::new(Some("src/x.rs".to_string()), 3, 3),
+        );
+        let label = todo_picker_label(&todo);
+        assert!(label.contains("\tSome todo +feature +urgent (src/x.rs:3)"));
+    }
+
+    #[test]
+    fn picker_label_without_tags_has_single_space_before_location() {
+        let todo = Todo::new(
+            TodoInfoBuilder::default()
+                .title("Some todo".to_string())
+                .build()
+                .unwrap(),
+            Location::new(Some("src/x.rs".to_string()), 3, 3),
+        );
+        assert!(todo_picker_label(&todo).contains("\tSome todo (src/x.rs:3)"));
+    }
 
     #[test]
     fn test_write_raw_format() {
