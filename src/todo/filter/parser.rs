@@ -1,4 +1,6 @@
-use super::{error::Result, Conjunction, Disjunction, Filter, Negation, Property, PropertyFilter, Relation};
+use super::{
+    error::Result, Conjunction, Disjunction, Filter, Negation, Property, PropertyFilter, Relation,
+};
 use nom::{
     branch::alt,
     bytes::complete::{is_not, tag},
@@ -113,7 +115,7 @@ pub fn parse_expression(filter_def: &str) -> Result<Box<dyn Filter>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::todo::{TodoInfoBuilder, Location, Todo};
+    use crate::todo::{Location, Todo, TodoInfoBuilder};
 
     #[test]
     fn test_property() {
@@ -482,15 +484,21 @@ mod tests {
         let (i, f) = conjunction("creation_date>=2024-08-22").expect("Failed to parse");
         assert_eq!(i, "");
         let make_todo_with_creation_date = |date: chrono::NaiveDate| {
-            let mut todo = Todo::new(TodoInfoBuilder::default().build().unwrap(), Location::default());
+            let mut todo = Todo::new(
+                TodoInfoBuilder::default().build().unwrap(),
+                Location::default(),
+            );
             todo.creation_date = Some(date.and_hms_opt(0, 0, 0).unwrap().and_utc());
             todo
         };
-        let todo = make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 23).unwrap());
+        let todo =
+            make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 23).unwrap());
         assert!(f.filter(&todo));
-        let todo = make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 22).unwrap());
+        let todo =
+            make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 22).unwrap());
         assert!(f.filter(&todo));
-        let todo = make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 21).unwrap());
+        let todo =
+            make_todo_with_creation_date(chrono::NaiveDate::from_ymd_opt(2024, 08, 21).unwrap());
         assert!(!f.filter(&todo));
     }
 
@@ -510,7 +518,9 @@ mod tests {
 
         // Trailing input should be rejected
         assert_eq!(
-            parse_expression("priority=A extra").unwrap_err().to_string(),
+            parse_expression("priority=A extra")
+                .unwrap_err()
+                .to_string(),
             "unexpected ' extra' in filter expression"
         );
     }

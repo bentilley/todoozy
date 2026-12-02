@@ -68,11 +68,7 @@ impl Tdz {
         let vcs = self.vcs.as_ref().ok_or("No VCS backend available")?;
         let todos = vcs.get_todos_for_version(version)?;
         Ok(match addr {
-            Address::Ref(prefix) => todos
-                .by_ref_prefix(prefix)
-                .into_iter()
-                .cloned()
-                .collect(),
+            Address::Ref(prefix) => todos.by_ref_prefix(prefix).into_iter().cloned().collect(),
             Address::PathLine(path, line) => todos
                 .iter()
                 .filter(|t| {
@@ -88,9 +84,7 @@ impl Tdz {
                 })
                 .cloned()
                 .collect(),
-            Address::TagGroup(tag) => {
-                todos.iter().filter(|t| t.has_tag(tag)).cloned().collect()
-            }
+            Address::TagGroup(tag) => todos.iter().filter(|t| t.has_tag(tag)).cloned().collect(),
         })
     }
 

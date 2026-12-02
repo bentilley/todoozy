@@ -136,20 +136,18 @@ pub fn start(
     if include_vcs {
         let tx = tx.clone();
         let generation = Arc::clone(&generation);
-        std::thread::spawn(move || {
-            match create_vcs_backend(&cwd, &todo_token, None) {
-                Ok(vcs) => match vcs.get_all_todos() {
-                    Ok(todos) if alive(&generation) => {
-                        let _ = tx.send(PipelineMsg::VcsTodos(todos.into_iter().collect()));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(PipelineMsg::Error(format!("vcs scan error: {}", e)));
-                    }
-                    _ => {}
-                },
-                Err(_) => {
-                    let _ = tx.send(PipelineMsg::Error("no VCS backend available".into()));
+        std::thread::spawn(move || match create_vcs_backend(&cwd, &todo_token, None) {
+            Ok(vcs) => match vcs.get_all_todos() {
+                Ok(todos) if alive(&generation) => {
+                    let _ = tx.send(PipelineMsg::VcsTodos(todos.into_iter().collect()));
                 }
+                Err(e) => {
+                    let _ = tx.send(PipelineMsg::Error(format!("vcs scan error: {}", e)));
+                }
+                _ => {}
+            },
+            Err(_) => {
+                let _ = tx.send(PipelineMsg::Error("no VCS backend available".into()));
             }
         });
     }

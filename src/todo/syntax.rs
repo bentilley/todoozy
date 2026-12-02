@@ -3,9 +3,7 @@ use derive_builder::Builder;
 use nom::{
     branch::alt,
     bytes::complete::{is_not, tag, take_until},
-    character::complete::{
-        line_ending, multispace1, one_of, space0,
-    },
+    character::complete::{line_ending, multispace1, one_of, space0},
     combinator::{eof, opt, peek, recognize},
     error::{ErrorKind, ParseError},
     multi::{fold_many1, many0},
@@ -283,7 +281,10 @@ mod tests {
 
     #[test]
     fn test_priority_word() {
-        assert_eq!(priority_word("(A) rest"), Ok((" rest", Word::Priority('A'))));
+        assert_eq!(
+            priority_word("(A) rest"),
+            Ok((" rest", Word::Priority('A')))
+        );
         assert_eq!(priority_word(" (Z)"), Ok(("", Word::Priority('Z'))));
         // Not a standalone token: falls through to plain words.
         assert!(priority_word("(AB) rest").is_err());

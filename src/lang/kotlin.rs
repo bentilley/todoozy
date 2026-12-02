@@ -118,7 +118,10 @@ val x = 1
 "#;
         let todos = parser.parse_str(text);
         assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0].2, "outer /* inner comment */ still outer".to_string());
+        assert_eq!(
+            todos[0].2,
+            "outer /* inner comment */ still outer".to_string()
+        );
     }
 
     #[test]

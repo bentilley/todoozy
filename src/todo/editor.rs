@@ -31,11 +31,17 @@ impl EditorCommand {
         self.args = match self.editor_name.as_str() {
             // Vim-style editors: +<line> <file>
             "vi" | "vim" | "nvim" | "neovim" | "gvim" | "mvim" => {
-                vec![OsString::from(format!("+{}", line_num)), file_path.as_os_str().to_os_string()]
+                vec![
+                    OsString::from(format!("+{}", line_num)),
+                    file_path.as_os_str().to_os_string(),
+                ]
             }
             // Emacs-style: +<line> <file>
             "emacs" | "emacsclient" => {
-                vec![OsString::from(format!("+{}", line_num)), file_path.as_os_str().to_os_string()]
+                vec![
+                    OsString::from(format!("+{}", line_num)),
+                    file_path.as_os_str().to_os_string(),
+                ]
             }
             // VS Code style: --goto <file>:<line> --wait
             "code" | "code-insiders" => vec![
@@ -45,14 +51,20 @@ impl EditorCommand {
             ],
             // Nano: +<line> <file>
             "nano" => {
-                vec![OsString::from(format!("+{}", line_num)), file_path.as_os_str().to_os_string()]
+                vec![
+                    OsString::from(format!("+{}", line_num)),
+                    file_path.as_os_str().to_os_string(),
+                ]
             }
             // Sublime Text: <file>:<line> --wait
             "subl" | "sublime_text" => {
                 vec![file_at_line(file_path, line_num), OsString::from("--wait")]
             }
             // Default: try +<line> syntax (works for many editors)
-            _ => vec![OsString::from(format!("+{}", line_num)), file_path.as_os_str().to_os_string()],
+            _ => vec![
+                OsString::from(format!("+{}", line_num)),
+                file_path.as_os_str().to_os_string(),
+            ],
         };
 
         self
@@ -107,8 +119,7 @@ impl EditorCommand {
                     "code" | "code-insiders" => {
                         let mut args = vec![OsString::from("--goto")];
                         args.extend(
-                            dedup_locations(locations)
-                                .map(|(path, line)| file_at_line(path, line)),
+                            dedup_locations(locations).map(|(path, line)| file_at_line(path, line)),
                         );
                         args.push(OsString::from("--wait"));
                         args
@@ -257,10 +268,7 @@ mod tests {
     fn test_code_locations_per_file_goto() {
         let cmd = editor("code").with_locations(&locations());
         let args = arg_strings(&cmd);
-        assert_eq!(
-            args,
-            vec!["--goto", "src/a.rs:10", "src/b.rs:20", "--wait"]
-        );
+        assert_eq!(args, vec!["--goto", "src/a.rs:10", "src/b.rs:20", "--wait"]);
     }
 
     #[test]

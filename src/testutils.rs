@@ -2,7 +2,12 @@
 ///
 /// Each chunk contains 4 TODO comments in various formats (line comments, block comments).
 /// The `code`, `func_def`, and `more_code` parameters are interspersed between TODOs.
-pub fn generate_large_file(num_chunks: usize, code: &str, func_def: &str, more_code: &str) -> String {
+pub fn generate_large_file(
+    num_chunks: usize,
+    code: &str,
+    func_def: &str,
+    more_code: &str,
+) -> String {
     let mut content = String::new();
     for _ in 0..num_chunks {
         content.push_str(&format!(

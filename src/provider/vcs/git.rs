@@ -462,8 +462,7 @@ impl GitBackend {
                         // Context lines already carry worktree numbering in
                         // new_lineno.
                         let new_lineno = line.new_lineno().unwrap();
-                        if new_lineno >= start_line.saturating_sub(1)
-                            && new_lineno <= end_line + 1
+                        if new_lineno >= start_line.saturating_sub(1) && new_lineno <= end_line + 1
                         {
                             let old_lineno = line.old_lineno().unwrap();
                             if old_lineno < hunk_start {
@@ -552,10 +551,10 @@ impl GitBackend {
             .unwrap_or_else(|_| file_path.clone());
 
         // 2. get the git blame for that file path
-        let blame = self
-            .repo
-            .blame_file(&rel_path, None)
-            .map_err(|e| self.explain_trace_failure(todo, &rel_path).unwrap_or(e.into()))?;
+        let blame = self.repo.blame_file(&rel_path, None).map_err(|e| {
+            self.explain_trace_failure(todo, &rel_path)
+                .unwrap_or(e.into())
+        })?;
         // 3. get the blame hunk for the start line of the todo
         let hunk = blame
             .get_line(todo.location.start_line_num)
@@ -594,9 +593,7 @@ impl GitBackend {
                 // The todo may be worktree-only, or uncommitted edits may
                 // have shifted blame lines; say so plainly if so.
                 self.explain_trace_failure(todo, &rel_path)
-                    .unwrap_or_else(|| {
-                        Error::Custom("todo not found in blamed commit".to_string())
-                    })
+                    .unwrap_or_else(|| Error::Custom("todo not found in blamed commit".to_string()))
             })?;
         current.location.file_path = Some(tracking_path.clone());
 
@@ -808,7 +805,6 @@ mod tests {
     use std::fs;
     use std::process::Command;
     use tempfile::TempDir;
-
 
     /// Helper to create a test git repository.
     fn create_test_repo() -> TempDir {
@@ -1023,7 +1019,9 @@ mod tests {
         backend
             .stage_todo_removal(&todo)
             .expect("stage_todo_removal failed");
-        backend.commit("Complete todo: Fix bug").expect("commit failed");
+        backend
+            .commit("Complete todo: Fix bug")
+            .expect("commit failed");
 
         let (added, removed) = head_commit_diff(dir.path());
         assert_eq!(
@@ -1039,7 +1037,11 @@ mod tests {
             "WIP should not be committed"
         );
         let (wip_added, wip_removed) = workdir_diff_vs_head(dir.path());
-        assert_eq!(wip_added, vec!["fn wip() {}"], "WIP should remain uncommitted");
+        assert_eq!(
+            wip_added,
+            vec!["fn wip() {}"],
+            "WIP should remain uncommitted"
+        );
         assert!(wip_removed.is_empty());
     }
 
@@ -1067,7 +1069,9 @@ mod tests {
         backend
             .stage_todo_removal(&todo)
             .expect("stage_todo_removal failed");
-        backend.commit("Complete todo: Fix bug").expect("commit failed");
+        backend
+            .commit("Complete todo: Fix bug")
+            .expect("commit failed");
 
         let (added, removed) = head_commit_diff(dir.path());
         assert_eq!(
@@ -1109,7 +1113,9 @@ mod tests {
         backend
             .stage_todo_removal(&todo)
             .expect("stage_todo_removal failed");
-        backend.commit("Complete todo: Fix bug").expect("commit failed");
+        backend
+            .commit("Complete todo: Fix bug")
+            .expect("commit failed");
 
         let (added, removed) = head_commit_diff(dir.path());
         assert_eq!(removed, vec!["// TODO Fix bug"]);
@@ -1245,7 +1251,6 @@ mod tests {
         assert!(titles.contains(&"Second"));
     }
 
-
     #[test]
     fn test_git_backend_extracts_todo_content() {
         let dir = create_test_repo();
@@ -1301,7 +1306,10 @@ mod tests {
             get_by_title(&todos, "Before adoption").is_none(),
             "TODO before cutoff should be ignored"
         );
-        assert!(get_by_title(&todos, "Start here").is_some(), "cutoff commit should be included");
+        assert!(
+            get_by_title(&todos, "Start here").is_some(),
+            "cutoff commit should be included"
+        );
         assert!(
             get_by_title(&todos, "After adoption").is_some(),
             "TODO after cutoff should be included"
@@ -1368,9 +1376,8 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 2);
-        let (open, completed): (Vec<_>, Vec<_>) = todos
-            .iter()
-            .partition(|t| t.completion_date.is_none());
+        let (open, completed): (Vec<_>, Vec<_>) =
+            todos.iter().partition(|t| t.completion_date.is_none());
 
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].title, "Track moved todo");
@@ -1379,9 +1386,7 @@ mod tests {
 
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].title, "Track moved todo");
-        assert!(
-            Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("a.rs")
-        );
+        assert!(Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("a.rs"));
     }
 
     #[test]
@@ -1400,7 +1405,8 @@ mod tests {
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
 
-        let todo = get_by_title(&todos, "Removed task").expect("removed todo should still be returned");
+        let todo =
+            get_by_title(&todos, "Removed task").expect("removed todo should still be returned");
         // Removed TODOs now load successfully from their last seen location
         assert_eq!(todo.title, "Removed task");
         assert!(todo.creation_date.is_some());
@@ -1499,9 +1505,8 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 2);
-        let (open, completed): (Vec<_>, Vec<_>) = todos
-            .iter()
-            .partition(|t| t.completion_date.is_none());
+        let (open, completed): (Vec<_>, Vec<_>) =
+            todos.iter().partition(|t| t.completion_date.is_none());
 
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].title, "Modified title");
@@ -1622,20 +1627,15 @@ mod tests {
         let todos = backend.get_all_todos().expect("failed to scan");
 
         assert_eq!(todos.len(), 2);
-        let (open, completed): (Vec<_>, Vec<_>) = todos
-            .iter()
-            .partition(|t| t.completion_date.is_none());
+        let (open, completed): (Vec<_>, Vec<_>) =
+            todos.iter().partition(|t| t.completion_date.is_none());
 
         assert_eq!(open.len(), 1);
         assert!(open[0].completion_date.is_none());
-        assert!(
-            Path::new(open[0].location.file_path.as_deref().unwrap()).ends_with("new.rs")
-        );
+        assert!(Path::new(open[0].location.file_path.as_deref().unwrap()).ends_with("new.rs"));
 
         assert_eq!(completed.len(), 1);
-        assert!(
-            Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("old.rs")
-        );
+        assert!(Path::new(completed[0].location.file_path.as_deref().unwrap()).ends_with("old.rs"));
     }
 
     #[test]
@@ -1698,7 +1698,9 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = get_by_title(&todos, "Fix bug").expect("todo should exist").clone();
+        let todo = get_by_title(&todos, "Fix bug")
+            .expect("todo should exist")
+            .clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 
@@ -1729,7 +1731,9 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = get_by_title(&todos, "Modified title").expect("todo should exist").clone();
+        let todo = get_by_title(&todos, "Modified title")
+            .expect("todo should exist")
+            .clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 
@@ -1776,7 +1780,9 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = get_by_title(&todos, "Stable title").expect("todo should exist").clone();
+        let todo = get_by_title(&todos, "Stable title")
+            .expect("todo should exist")
+            .clone();
         assert_eq!(todo.location.start_line_num, 2);
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
@@ -1827,7 +1833,9 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = get_by_title(&todos, "Fixed bug").expect("todo should exist").clone();
+        let todo = get_by_title(&todos, "Fixed bug")
+            .expect("todo should exist")
+            .clone();
         assert_eq!(todo.location.start_line_num, 2);
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
@@ -1862,7 +1870,9 @@ mod tests {
 
         let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
         let todos = backend.get_all_todos().expect("failed to scan");
-        let todo = get_by_title(&todos, "Fix bug").expect("todo should exist").clone();
+        let todo = get_by_title(&todos, "Fix bug")
+            .expect("todo should exist")
+            .clone();
 
         let history = backend.trace_todo(&todo).expect("trace_todo failed");
 

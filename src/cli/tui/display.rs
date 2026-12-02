@@ -39,5 +39,3 @@ pub fn truncate_path(path: &str) -> String {
 
     abbrev
 }
-
-

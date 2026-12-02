@@ -1,8 +1,6 @@
 use super::SyntaxRule;
 
-pub const HTML: [SyntaxRule; 1] = [
-    SyntaxRule::BlockComment(b"<!--", b"-->"),
-];
+pub const HTML: [SyntaxRule; 1] = [SyntaxRule::BlockComment(b"<!--", b"-->")];
 
 #[cfg(test)]
 mod tests {

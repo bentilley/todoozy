@@ -70,7 +70,9 @@ mod tests {
                 ("bad input", VerboseErrorKind::Nom(ErrorKind::Tag)),
                 (
                     "bad input",
-                    VerboseErrorKind::Context("property (file, priority, tag, creation_date, completion_date)"),
+                    VerboseErrorKind::Context(
+                        "property (file, priority, tag, creation_date, completion_date)",
+                    ),
                 ),
             ],
         };
@@ -89,7 +91,10 @@ mod tests {
         };
         let nom_err: nom::Err<VerboseError<&str>> = nom::Err::Error(verbose_err);
         let err: Error = nom_err.into();
-        assert_eq!(err.to_string(), "unexpected 'bad input' in filter expression");
+        assert_eq!(
+            err.to_string(),
+            "unexpected 'bad input' in filter expression"
+        );
     }
 
     #[test]

@@ -178,43 +178,94 @@ impl FileTypeAwarePath for std::path::Path {
 fn test_get_filetype_from_name() {
     use std::path::Path;
     use FileType::*;
-    assert_eq!(Path::new("dir/test.tdz").get_filetype_from_name(), Some(Todoozy));
-    assert_eq!(Path::new("test.tdz").get_filetype_from_name(), Some(Todoozy));
-    assert_eq!(Path::new("dir/.tdz").get_filetype_from_name(), Some(Todoozy));
+    assert_eq!(
+        Path::new("dir/test.tdz").get_filetype_from_name(),
+        Some(Todoozy)
+    );
+    assert_eq!(
+        Path::new("test.tdz").get_filetype_from_name(),
+        Some(Todoozy)
+    );
+    assert_eq!(
+        Path::new("dir/.tdz").get_filetype_from_name(),
+        Some(Todoozy)
+    );
     assert_eq!(Path::new("./.tdz").get_filetype_from_name(), Some(Todoozy));
     assert_eq!(Path::new(".tdz").get_filetype_from_name(), Some(Todoozy));
     assert_eq!(Path::new("test.rs").get_filetype_from_name(), Some(Rust));
     assert_eq!(Path::new("test.go").get_filetype_from_name(), Some(Go));
-    assert_eq!(Path::new("test.md").get_filetype_from_name(), Some(Markdown));
+    assert_eq!(
+        Path::new("test.md").get_filetype_from_name(),
+        Some(Markdown)
+    );
     assert_eq!(Path::new("test.java").get_filetype_from_name(), Some(Java));
     assert_eq!(Path::new("test.kt").get_filetype_from_name(), Some(Kotlin));
     assert_eq!(Path::new("test.kts").get_filetype_from_name(), Some(Kotlin));
     assert_eq!(Path::new("test.rb").get_filetype_from_name(), Some(Ruby));
     assert_eq!(Path::new("test.py").get_filetype_from_name(), Some(Python));
-    assert_eq!(Path::new("test.tf").get_filetype_from_name(), Some(Terraform));
+    assert_eq!(
+        Path::new("test.tf").get_filetype_from_name(),
+        Some(Terraform)
+    );
     assert_eq!(Path::new("test.css").get_filetype_from_name(), Some(Css));
     assert_eq!(Path::new("test.scss").get_filetype_from_name(), Some(Scss));
     assert_eq!(Path::new("test.less").get_filetype_from_name(), Some(Less));
     assert_eq!(Path::new("test.yaml").get_filetype_from_name(), Some(YAML));
     assert_eq!(Path::new("test.yml").get_filetype_from_name(), Some(YAML));
     assert_eq!(Path::new("test.php").get_filetype_from_name(), Some(Php));
-    assert_eq!(Path::new("test.proto").get_filetype_from_name(), Some(Protobuf));
+    assert_eq!(
+        Path::new("test.proto").get_filetype_from_name(),
+        Some(Protobuf)
+    );
     assert_eq!(Path::new("test.sql").get_filetype_from_name(), Some(Sql));
-    assert_eq!(Path::new("test.mk").get_filetype_from_name(), Some(Makefile));
-    assert_eq!(Path::new("Makefile").get_filetype_from_name(), Some(Makefile));
-    assert_eq!(Path::new("makefile").get_filetype_from_name(), Some(Makefile));
-    assert_eq!(Path::new("GNUmakefile").get_filetype_from_name(), Some(Makefile));
-    assert_eq!(Path::new("Dockerfile").get_filetype_from_name(), Some(Dockerfile));
-    assert_eq!(Path::new("test.dockerfile").get_filetype_from_name(), Some(Dockerfile));
+    assert_eq!(
+        Path::new("test.mk").get_filetype_from_name(),
+        Some(Makefile)
+    );
+    assert_eq!(
+        Path::new("Makefile").get_filetype_from_name(),
+        Some(Makefile)
+    );
+    assert_eq!(
+        Path::new("makefile").get_filetype_from_name(),
+        Some(Makefile)
+    );
+    assert_eq!(
+        Path::new("GNUmakefile").get_filetype_from_name(),
+        Some(Makefile)
+    );
+    assert_eq!(
+        Path::new("Dockerfile").get_filetype_from_name(),
+        Some(Dockerfile)
+    );
+    assert_eq!(
+        Path::new("test.dockerfile").get_filetype_from_name(),
+        Some(Dockerfile)
+    );
     assert_eq!(Path::new("test.sh").get_filetype_from_name(), Some(Sh));
-    assert_eq!(Path::new("test.swift").get_filetype_from_name(), Some(Swift));
+    assert_eq!(
+        Path::new("test.swift").get_filetype_from_name(),
+        Some(Swift)
+    );
     assert_eq!(Path::new("test.bash").get_filetype_from_name(), Some(Bash));
     assert_eq!(Path::new("test.zsh").get_filetype_from_name(), Some(Zsh));
     assert_eq!(Path::new("test.ksh").get_filetype_from_name(), Some(Ksh));
-    assert_eq!(Path::new("test.ts").get_filetype_from_name(), Some(Typescript));
-    assert_eq!(Path::new("test.tsx").get_filetype_from_name(), Some(Typescript));
-    assert_eq!(Path::new("test.js").get_filetype_from_name(), Some(JavaScript));
-    assert_eq!(Path::new("test.jsx").get_filetype_from_name(), Some(JavaScript));
+    assert_eq!(
+        Path::new("test.ts").get_filetype_from_name(),
+        Some(Typescript)
+    );
+    assert_eq!(
+        Path::new("test.tsx").get_filetype_from_name(),
+        Some(Typescript)
+    );
+    assert_eq!(
+        Path::new("test.js").get_filetype_from_name(),
+        Some(JavaScript)
+    );
+    assert_eq!(
+        Path::new("test.jsx").get_filetype_from_name(),
+        Some(JavaScript)
+    );
     // C files
     assert_eq!(Path::new("test.c").get_filetype_from_name(), Some(C));
     assert_eq!(Path::new("test.h").get_filetype_from_name(), Some(C));

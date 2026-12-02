@@ -1,6 +1,6 @@
 pub mod app;
-mod input;
 mod display;
+mod input;
 mod pipeline;
 
 use std::error;

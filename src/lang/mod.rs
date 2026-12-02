@@ -1,6 +1,6 @@
 pub mod c;
-pub mod csharp;
 pub mod cpp;
+pub mod csharp;
 pub mod css;
 pub mod dockerfile;
 pub mod go;
@@ -272,7 +272,11 @@ impl<'a> Parser<'a> {
 
     fn extract_todo_text(&self, text: &str) -> String {
         let after_token = text.splitn(2, &self.todo_token).nth(1).unwrap_or("").trim();
-        after_token.strip_prefix(':').unwrap_or(after_token).trim_start().to_string()
+        after_token
+            .strip_prefix(':')
+            .unwrap_or(after_token)
+            .trim_start()
+            .to_string()
     }
 }
 
@@ -349,7 +353,10 @@ impl RawParser for Parser<'_> {
                     }
 
                     let after_token = text.splitn(2, &self.todo_token).nth(1).unwrap_or("").trim();
-                    let after_token = after_token.strip_prefix(':').unwrap_or(after_token).trim_start();
+                    let after_token = after_token
+                        .strip_prefix(':')
+                        .unwrap_or(after_token)
+                        .trim_start();
                     let mut lines = after_token.lines();
 
                     let mut todo_text = String::new();
@@ -979,7 +986,11 @@ let y = 2;"#;
         assert_eq!(todos.len(), 1);
         assert_eq!(
             todos[0],
-            (1, 4, "multiline with colon\nsecond line\nthird line".to_string())
+            (
+                1,
+                4,
+                "multiline with colon\nsecond line\nthird line".to_string()
+            )
         );
     }
 
@@ -989,6 +1000,9 @@ let y = 2;"#;
         let text = "let x = 1; // TODO: inline with colon\nlet y = 2;";
         let todos = parser.parse_str(text);
         assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0], (1, 1, "inline with colon\n\n`let x = 1;`".to_string()));
+        assert_eq!(
+            todos[0],
+            (1, 1, "inline with colon\n\n`let x = 1;`".to_string())
+        );
     }
 }

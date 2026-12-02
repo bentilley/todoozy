@@ -6,15 +6,11 @@ fn bench_todo_parser(c: &mut Criterion) {
 
     // Small TODO: just title
     let small = "Fix the bug in the parser";
-    group.bench_function("small_title_only", |b| {
-        b.iter(|| todo(black_box(small)))
-    });
+    group.bench_function("small_title_only", |b| b.iter(|| todo(black_box(small))));
 
     // Medium TODO: title with tags
     let medium = "Fix the bug in the parser +bugfix +urgent";
-    group.bench_function("medium_with_tags", |b| {
-        b.iter(|| todo(black_box(medium)))
-    });
+    group.bench_function("medium_with_tags", |b| b.iter(|| todo(black_box(medium))));
 
     // Large TODO: all features - id, priority, title, tags, metadata, description
     let large = r#"#123 (A) Fix the critical authentication bug +security +auth +urgent +backend due:2026-04-01 assigned:alice
@@ -32,15 +28,11 @@ Steps to reproduce:
 3. Observe 500 error
 
 See also: https://example.com/issue/123 +followup"#;
-    group.bench_function("large_full_features", |b| {
-        b.iter(|| todo(black_box(large)))
-    });
+    group.bench_function("large_full_features", |b| b.iter(|| todo(black_box(large))));
 
     // Stress test: many tags
     let many_tags = "Refactor module +tag1 +tag2 +tag3 +tag4 +tag5 +tag6 +tag7 +tag8 +ctx1 +ctx2 +ctx3 +ctx4 +ctx5 +ctx6 +ctx7 +ctx8";
-    group.bench_function("many_tags", |b| {
-        b.iter(|| todo(black_box(many_tags)))
-    });
+    group.bench_function("many_tags", |b| b.iter(|| todo(black_box(many_tags))));
 
     // Stress test: long description with code block
     let code_block = r##"#42 (B) Parse code blocks correctly +parser

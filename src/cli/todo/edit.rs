@@ -72,8 +72,8 @@ pub fn edit(conf: &config::Config, opts: &TodoEditOptions) -> error::Result<Exit
         if locations.is_empty() {
             return Err(format!("No todos with file locations in group +{}", tag).into());
         }
-        let editor_cmd = todoozy::todo::editor::EditorCommand::from_env()?
-            .with_locations(&locations);
+        let editor_cmd =
+            todoozy::todo::editor::EditorCommand::from_env()?.with_locations(&locations);
         editor_cmd.execute().map_err(|e| format!("{}", e))?;
         return Ok(ExitCode::SUCCESS);
     }

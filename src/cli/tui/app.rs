@@ -311,9 +311,12 @@ impl App {
 
     fn restore_selection(&mut self, key: Option<pipeline::TodoKey>) {
         let Some(key) = key else { return };
-        if let Some(idx) = self.todo_list.items.iter().position(|item| {
-            pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key)
-        }) {
+        if let Some(idx) = self
+            .todo_list
+            .items
+            .iter()
+            .position(|item| pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key))
+        {
             self.todo_list.state.select(Some(idx));
         }
     }

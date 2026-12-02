@@ -4,7 +4,7 @@ pub type Error = Box<dyn std::error::Error>;
 // #[derive(Debug)]
 // pub enum Error {
 //     Custom(String),
-// 
+//
 //     IOError(std::io::Error),
 // }
 

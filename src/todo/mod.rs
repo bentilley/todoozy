@@ -486,7 +486,6 @@ impl Todos {
         let hashes: Vec<u64> = self.iter().map(|t| t.ref_hash()).collect();
         unique_ref_prefix_len(&hashes).max(min).min(16)
     }
-
 }
 
 impl From<Vec<Todo>> for Todos {
@@ -518,7 +517,10 @@ mod tests {
 
     fn ref_todo(path: &str, title: &str) -> Todo {
         let mut todo = Todo::new(
-            TodoInfoBuilder::default().title(title.to_string()).build().unwrap(),
+            TodoInfoBuilder::default()
+                .title(title.to_string())
+                .build()
+                .unwrap(),
             Location::new(Some(path), 10, 12),
         );
         todo.priority = Some('B');
@@ -533,7 +535,10 @@ mod tests {
         let mut moved = ref_todo("src/main.rs", "fix the bug");
         moved.location.start_line_num = 87;
         moved.location.end_line_num = 90;
-        assert_eq!(ref_todo("src/main.rs", "fix the bug").ref_hash(), moved.ref_hash());
+        assert_eq!(
+            ref_todo("src/main.rs", "fix the bug").ref_hash(),
+            moved.ref_hash()
+        );
     }
 
     #[test]
@@ -544,13 +549,19 @@ mod tests {
         bare.tags.clear();
         bare.metadata = Metadata::new();
         bare.description = None;
-        assert_eq!(ref_todo("src/main.rs", "fix the bug").ref_hash(), bare.ref_hash());
+        assert_eq!(
+            ref_todo("src/main.rs", "fix the bug").ref_hash(),
+            bare.ref_hash()
+        );
     }
 
     #[test]
     fn test_ref_hash_changes_with_title_and_path() {
         let base = ref_todo("src/main.rs", "fix the bug").ref_hash();
-        assert_ne!(base, ref_todo("src/main.rs", "fix the other bug").ref_hash());
+        assert_ne!(
+            base,
+            ref_todo("src/main.rs", "fix the other bug").ref_hash()
+        );
         assert_ne!(base, ref_todo("src/lib.rs", "fix the bug").ref_hash());
     }
 
@@ -575,11 +586,20 @@ mod tests {
     fn test_unique_ref_prefix_len() {
         let h = |s: &str| u64::from_str_radix(s, 16).unwrap();
         // Distinct immediately: a single char suffices.
-        assert_eq!(unique_ref_prefix_len(&[h("a000000000000000"), h("b000000000000000")]), 1);
+        assert_eq!(
+            unique_ref_prefix_len(&[h("a000000000000000"), h("b000000000000000")]),
+            1
+        );
         // Shared prefix: extend past it.
-        assert_eq!(unique_ref_prefix_len(&[h("abcdef0000000000"), h("abcdef1000000000")]), 7);
+        assert_eq!(
+            unique_ref_prefix_len(&[h("abcdef0000000000"), h("abcdef1000000000")]),
+            7
+        );
         // Full collision: full length.
-        assert_eq!(unique_ref_prefix_len(&[h("abcdef1000000000"), h("abcdef1000000000")]), 16);
+        assert_eq!(
+            unique_ref_prefix_len(&[h("abcdef1000000000"), h("abcdef1000000000")]),
+            16
+        );
         // Empty and singleton inputs need just one char.
         assert_eq!(unique_ref_prefix_len(&[]), 1);
         assert_eq!(unique_ref_prefix_len(&[h("a000000000000000")]), 1);
@@ -601,8 +621,14 @@ mod tests {
     #[test]
     fn test_todos() {
         let todos: Todos = vec![
-            Todo::new(TodoInfoBuilder::default().build().unwrap(), Location::default()),
-            Todo::new(TodoInfoBuilder::default().build().unwrap(), Location::default()),
+            Todo::new(
+                TodoInfoBuilder::default().build().unwrap(),
+                Location::default(),
+            ),
+            Todo::new(
+                TodoInfoBuilder::default().build().unwrap(),
+                Location::default(),
+            ),
         ]
         .into();
         assert_eq!(todos.len(), 2);
@@ -834,7 +860,10 @@ mod tests {
 
         let matches = todos.by_ref_prefix(&prefix);
         assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].location.file_path.as_deref(), Some(Path::new("src/main.rs")));
+        assert_eq!(
+            matches[0].location.file_path.as_deref(),
+            Some(Path::new("src/main.rs"))
+        );
 
         // Identical titles in one file collide: both are returned.
         let colliding: Todos = vec![

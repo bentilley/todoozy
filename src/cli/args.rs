@@ -201,9 +201,9 @@ fn parse_tui_args(mut parser: lexopt::Parser) -> error::Result<Mode> {
 #[cfg(test)]
 mod tests {
     use super::tag::TagCommand;
-    use todoozy::todo::address::Address;
     use super::todo::{OutputFormat, TodoCommand};
     use super::*;
+    use todoozy::todo::address::Address;
 
     #[test]
     fn no_args_returns_tui_mode() {

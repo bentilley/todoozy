@@ -20,10 +20,7 @@ pub fn resolve_for_read(
             RefResolution::None => Ok(None),
             RefResolution::One(todo) => Ok(Some((todo, None))),
             RefResolution::Collision(mut todos) => {
-                let rest: Vec<String> = todos[1..]
-                    .iter()
-                    .map(|t| t.location.to_string())
-                    .collect();
+                let rest: Vec<String> = todos[1..].iter().map(|t| t.location.to_string()).collect();
                 let warning = format!(
                     "ref {} matches {} todos (same title); showing first (also at: {})",
                     todos[0].display_ref(16),

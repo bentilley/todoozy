@@ -75,7 +75,9 @@ fn skip_heredoc<'a>(
         let line = &text[line_start..line_end];
         if line.starts_with(delimiter) {
             let rest = &line[delimiter.len()..];
-            let rest_trimmed = rest.iter().position(|&b| b != b';' && b != b' ' && b != b'\t');
+            let rest_trimmed = rest
+                .iter()
+                .position(|&b| b != b';' && b != b' ' && b != b'\t');
             if rest_trimmed.is_none() {
                 // Entire rest is `;` and/or whitespace — this is the closing delimiter
                 cursor = line_end;

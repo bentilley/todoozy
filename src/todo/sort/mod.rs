@@ -1,5 +1,5 @@
-use std::fmt::Display;
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 use std::str::FromStr;
 
 mod error;
@@ -193,7 +193,6 @@ impl SortPipeline {
             ],
         }
     }
-
 }
 
 impl Sorter for SortPipeline {

@@ -74,7 +74,9 @@ fn skip_raw_string_literal<'a>(
         }
 
         if cursor + quote_count <= text.len()
-            && text[cursor..cursor + quote_count].iter().all(|&b| b == b'"')
+            && text[cursor..cursor + quote_count]
+                .iter()
+                .all(|&b| b == b'"')
         {
             return Some((cursor + quote_count - pos, newlines, None));
         }

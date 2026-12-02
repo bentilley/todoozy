@@ -170,11 +170,17 @@ mod tests {
             direction: Direction::Ascending,
         };
         let a = Todo::new(
-            TodoInfoBuilder::default().title("aaa".to_string()).build().unwrap(),
+            TodoInfoBuilder::default()
+                .title("aaa".to_string())
+                .build()
+                .unwrap(),
             Location::default(),
         );
         let b = Todo::new(
-            TodoInfoBuilder::default().title("bbb".to_string()).build().unwrap(),
+            TodoInfoBuilder::default()
+                .title("bbb".to_string())
+                .build()
+                .unwrap(),
             Location::default(),
         );
         let c = Todo::new(

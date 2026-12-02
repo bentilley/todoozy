@@ -127,7 +127,11 @@ fn fix_file(path: &std::path::Path, lines: &[usize], todo_token: &str) -> error:
                 fixed += 1;
                 continue;
             }
-            eprintln!("warning: no legacy token found on {}:{}", path.display(), line_num);
+            eprintln!(
+                "warning: no legacy token found on {}:{}",
+                path.display(),
+                line_num
+            );
         }
         out.push_str(line);
     }
@@ -173,8 +177,10 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
     }
 
     // Identical titles in one file share a ref.
-    let mut by_file_title: std::collections::HashMap<(Option<std::path::PathBuf>, &str), Vec<usize>> =
-        std::collections::HashMap::new();
+    let mut by_file_title: std::collections::HashMap<
+        (Option<std::path::PathBuf>, &str),
+        Vec<usize>,
+    > = std::collections::HashMap::new();
     for todo in todos.iter() {
         by_file_title
             .entry((todo.location.file_path.clone(), &todo.title))

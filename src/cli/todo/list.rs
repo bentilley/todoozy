@@ -351,7 +351,10 @@ mod tests {
         write_raw(&mut buf, &todos).unwrap();
         let output = String::from_utf8(buf).unwrap();
 
-        assert!(!output.contains("[ ]"), "active-only list should not show checkbox column");
+        assert!(
+            !output.contains("[ ]"),
+            "active-only list should not show checkbox column"
+        );
         assert!(output.contains(&todos[0].display_ref(6)));
         assert!(output.contains("(A)"));
         assert!(output.contains("Test todo"));
@@ -360,7 +363,8 @@ mod tests {
 
     #[test]
     fn test_write_raw_completed_todo() {
-        let todos = vec![make_completed_todo('B',
+        let todos = vec![make_completed_todo(
+            'B',
             "Completed task",
             "src/lib.rs",
             20,
@@ -381,7 +385,8 @@ mod tests {
     fn test_write_raw_mixed_todos() {
         let todos = vec![
             make_todo('A', "Active task", "src/a.rs", 1),
-            make_completed_todo('B',
+            make_completed_todo(
+                'B',
                 "Done task",
                 "src/b.rs",
                 2,
