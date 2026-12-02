@@ -21,7 +21,6 @@ regex = "1"
 color-eyre = "0.6.3"
 derive_builder = "0.20.0"
 git2 = "0.20"
-rusqlite = { version = "0.31", features = ["bundled"] }
 ignore = "0.4.22"
 lexopt = "0.3.0"
 nom = "7.1.3"
