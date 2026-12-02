@@ -2,7 +2,6 @@ use super::{OutputFormat, TodoCommand};
 use crate::cli::args::{Command, Mode};
 use crate::cli::config;
 use crate::cli::error;
-use std::path::Path;
 use std::process::ExitCode;
 use todoozy::todo::filter;
 use todoozy::todo::sort;
@@ -23,8 +22,9 @@ Filter syntax (-f, --filter '<FILTER>'):
 
     <property><relation><value>
 
-    Properties:   file, priority, tag, creation_date, completion_date
-    Relations:    =  !=  >  >=  <  <=
+    Properties:   file, priority, tag, creation_date, completion_date,
+                  title, path, metadata:<key>
+    Relations:    =  !=  >  >=  <  <=  ~ (contains)  ^= (prefix)
     Values:       priority letter (A-Z, A is highest), date (YYYY-MM-DD),
                   tag name, or file path
 
@@ -135,7 +135,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     if !positionals.is_empty() || opts.filter.is_some() {
         let mut filters: Vec<Box<dyn filter::Filter>> = positionals
             .iter()
-            .map(|arg| positional_filter(arg))
+            .map(|arg| filter::positional::parse(arg))
             .collect();
         if let Some(filter) = opts.filter.take() {
             filters.push(filter);
@@ -144,28 +144,6 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     }
 
     Ok(Mode::Cli(Command::Todo(TodoCommand::List(opts))))
-}
-
-/// Build a filter from a positional argument, using its token shape:
-/// `+tag`, `key:value` metadata, an existing path/prefix (or anything
-/// containing `/`), otherwise a title substring.
-fn positional_filter(token: &str) -> Box<dyn filter::Filter> {
-    let path_like = token.contains('/') || Path::new(token).exists();
-
-    if let Some(tag) = token.strip_prefix('+').filter(|t| !t.is_empty()) {
-        filter::positional::tag(tag)
-    } else if path_like {
-        // Todo paths are repo-relative without a leading `./`.
-        filter::positional::path_prefix(token.strip_prefix("./").unwrap_or(token))
-    } else if let Some((key, value)) = token.split_once(':') {
-        if !key.is_empty() && !value.is_empty() {
-            filter::positional::metadata(key, value)
-        } else {
-            filter::positional::title(token)
-        }
-    } else {
-        filter::positional::title(token)
-    }
 }
 
 pub fn list(conf: &config::Config, opts: &TodoListOptions) -> error::Result<ExitCode> {
@@ -282,39 +260,51 @@ mod tests {
 
     #[test]
     fn test_positional_filter_tag() {
-        assert_eq!(format!("{}", positional_filter("+billing")), "tag=billing");
+        assert_eq!(
+            format!("{}", filter::positional::parse("+billing")),
+            "tag=billing"
+        );
     }
 
     #[test]
     fn test_positional_filter_path_prefix() {
         // Contains `/`, so treated as a path prefix even if it doesn't exist.
         assert_eq!(
-            format!("{}", positional_filter("src/auth")),
-            "path~src/auth"
+            format!("{}", filter::positional::parse("src/auth")),
+            "path^=src/auth"
         );
         // Leading `./` is stripped to match repo-relative todo paths.
         assert_eq!(
-            format!("{}", positional_filter("./src/auth")),
-            "path~src/auth"
+            format!("{}", filter::positional::parse("./src/auth")),
+            "path^=src/auth"
         );
         // Existing single-component path.
-        assert_eq!(format!("{}", positional_filter("src")), "path~src");
+        assert_eq!(
+            format!("{}", filter::positional::parse("src")),
+            "path^=src"
+        );
     }
 
     #[test]
     fn test_positional_filter_metadata() {
         assert_eq!(
-            format!("{}", positional_filter("assignee:john")),
-            "assignee:john"
+            format!("{}", filter::positional::parse("assignee:john")),
+            "metadata:assignee=john"
         );
     }
 
     #[test]
     fn test_positional_filter_title_substring() {
-        assert_eq!(format!("{}", positional_filter("fixme")), "title~fixme");
+        assert_eq!(
+            format!("{}", filter::positional::parse("fixme")),
+            "title~fixme"
+        );
         // Malformed tags/metadata fall back to title substrings.
-        assert_eq!(format!("{}", positional_filter("+")), "title~+");
-        assert_eq!(format!("{}", positional_filter(":value")), "title~:value");
+        assert_eq!(format!("{}", filter::positional::parse("+")), "title~+");
+        assert_eq!(
+            format!("{}", filter::positional::parse(":value")),
+            "title~:value"
+        );
     }
 
     #[test]

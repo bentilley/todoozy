@@ -44,6 +44,9 @@ enum Property {
     Tag,
     CreationDate,
     CompletionDate,
+    Title,
+    Path,             // normalised path relative to repo root, without leading `./`
+    Metadata(String), // payload is metadata key
 }
 
 impl Display for Property {
@@ -54,6 +57,9 @@ impl Display for Property {
             Property::Tag => write!(f, "tag"),
             Property::CreationDate => write!(f, "creation_date"),
             Property::CompletionDate => write!(f, "completion_date"),
+            Property::Title => write!(f, "title"),
+            Property::Path => write!(f, "path"),
+            Property::Metadata(key) => write!(f, "metadata:{}", key),
         }
     }
 }
@@ -66,6 +72,8 @@ enum Relation {
     GreaterEqual,
     Less,
     LessEqual,
+    Contains,
+    Prefix,
 }
 
 impl Display for Relation {
@@ -77,6 +85,8 @@ impl Display for Relation {
             Relation::GreaterEqual => write!(f, ">="),
             Relation::Less => write!(f, "<"),
             Relation::LessEqual => write!(f, "<="),
+            Relation::Contains => write!(f, "~"),
+            Relation::Prefix => write!(f, "^="),
         }
     }
 }
@@ -88,27 +98,39 @@ pub struct PropertyFilter {
     pub value: String,
 }
 
+/// Parse a `YYYY-MM-DD` filter value into a UTC datetime at midnight.
+fn parse_date(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let date = value.parse::<chrono::NaiveDate>().ok()?;
+    Some(chrono::DateTime::from_naive_utc_and_offset(
+        chrono::NaiveDateTime::new(date, chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap()),
+        chrono::Utc,
+    ))
+}
+
 impl Filter for PropertyFilter {
     fn filter(&self, todo: &crate::todo::Todo) -> bool {
         match self.property {
-            Property::File => match todo.location.file_path.clone() {
-                Some(file_path) => match self.relation {
-                    Relation::Equal => file_path.to_string_lossy() == self.value,
-                    Relation::NotEqual => file_path.to_string_lossy() != self.value,
-                    Relation::Greater => file_path.to_string_lossy().as_ref() > self.value.as_str(),
-                    Relation::GreaterEqual => {
-                        file_path.to_string_lossy().as_ref() >= self.value.as_str()
-                    }
-                    Relation::Less => file_path.to_string_lossy().as_ref() < self.value.as_str(),
-                    Relation::LessEqual => {
-                        file_path.to_string_lossy().as_ref() <= self.value.as_str()
-                    }
-                },
-                None => false,
-            },
+            Property::File => {
+                let Some(file_path) = todo.location.file_path.as_ref() else {
+                    return false;
+                };
+                let path = file_path.to_string_lossy();
+                match self.relation {
+                    Relation::Equal => path == self.value,
+                    Relation::NotEqual => path != self.value,
+                    Relation::Greater => path.as_ref() > self.value.as_str(),
+                    Relation::GreaterEqual => path.as_ref() >= self.value.as_str(),
+                    Relation::Less => path.as_ref() < self.value.as_str(),
+                    Relation::LessEqual => path.as_ref() <= self.value.as_str(),
+                    Relation::Contains => path.to_lowercase().contains(&self.value.to_lowercase()),
+                    Relation::Prefix => path.starts_with(&self.value),
+                }
+            }
             Property::Priority => {
                 let priority = todo.priority.unwrap_or('Z');
-                let value = self.value.chars().next().unwrap();
+                let Some(value) = self.value.chars().next() else {
+                    return false;
+                };
                 match self.relation {
                     Relation::Equal => priority == value,
                     Relation::NotEqual => priority != value,
@@ -118,28 +140,23 @@ impl Filter for PropertyFilter {
                     Relation::GreaterEqual => priority <= value,
                     Relation::Less => priority > value,
                     Relation::LessEqual => priority >= value,
+                    Relation::Contains | Relation::Prefix => false,
                 }
             }
             Property::Tag => match self.relation {
                 Relation::Equal => todo.has_tag(&self.value),
                 Relation::NotEqual => !todo.has_tag(&self.value),
+                Relation::Contains => todo
+                    .tags
+                    .iter()
+                    .any(|tag| tag.to_lowercase().contains(&self.value.to_lowercase())),
+                Relation::Prefix => todo.tags.iter().any(|tag| tag.starts_with(&self.value)),
                 _ => false,
             },
             Property::CreationDate => {
-                let date = match self.value.parse::<chrono::NaiveDate>() {
-                    Ok(date) => date,
-                    Err(e) => {
-                        eprintln!("Error parsing date: {}", e);
-                        return false;
-                    }
+                let Some(datetime) = parse_date(&self.value) else {
+                    return false;
                 };
-                let datetime = chrono::DateTime::from_naive_utc_and_offset(
-                    chrono::NaiveDateTime::new(
-                        date,
-                        chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
-                    ),
-                    chrono::Utc,
-                );
                 match self.relation {
                     Relation::Equal => todo.creation_date == Some(datetime),
                     Relation::NotEqual => todo.creation_date != Some(datetime),
@@ -147,17 +164,13 @@ impl Filter for PropertyFilter {
                     Relation::GreaterEqual => todo.creation_date >= Some(datetime),
                     Relation::Less => todo.creation_date < Some(datetime),
                     Relation::LessEqual => todo.creation_date <= Some(datetime),
+                    Relation::Contains | Relation::Prefix => false,
                 }
             }
             Property::CompletionDate => {
-                let date = self.value.parse::<chrono::NaiveDate>().unwrap();
-                let datetime = chrono::DateTime::from_naive_utc_and_offset(
-                    chrono::NaiveDateTime::new(
-                        date,
-                        chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
-                    ),
-                    chrono::Utc,
-                );
+                let Some(datetime) = parse_date(&self.value) else {
+                    return false;
+                };
                 match self.relation {
                     Relation::Equal => todo.completion_date == Some(datetime),
                     Relation::NotEqual => todo.completion_date != Some(datetime),
@@ -165,6 +178,48 @@ impl Filter for PropertyFilter {
                     Relation::GreaterEqual => todo.completion_date >= Some(datetime),
                     Relation::Less => todo.completion_date < Some(datetime),
                     Relation::LessEqual => todo.completion_date <= Some(datetime),
+                    Relation::Contains | Relation::Prefix => false,
+                }
+            }
+            Property::Title => {
+                let title = todo.title.to_lowercase();
+                let needle = self.value.to_lowercase();
+                match self.relation {
+                    Relation::Equal => todo.title == self.value,
+                    Relation::NotEqual => todo.title != self.value,
+                    Relation::Contains => title.contains(&needle),
+                    Relation::Prefix => todo.title.starts_with(&self.value),
+                    _ => false,
+                }
+            }
+            Property::Path => {
+                let Some(file_path) = todo.location.file_path.as_ref() else {
+                    return false;
+                };
+                // Todo paths are repo-relative without a leading `./`.
+                let path = crate::todo::normalize_ref_path(file_path)
+                    .to_string_lossy()
+                    .into_owned();
+                match self.relation {
+                    Relation::Equal => path == self.value,
+                    Relation::NotEqual => path != self.value,
+                    Relation::Contains => path.to_lowercase().contains(&self.value.to_lowercase()),
+                    Relation::Prefix => path.starts_with(&self.value),
+                    _ => false,
+                }
+            }
+            Property::Metadata(ref key) => {
+                let Some(values) = todo.metadata.get(key) else {
+                    return false;
+                };
+                match self.relation {
+                    Relation::Equal => values.iter().any(|v| v == &self.value),
+                    Relation::NotEqual => !values.iter().any(|v| v == &self.value),
+                    Relation::Contains => values
+                        .iter()
+                        .any(|v| v.to_lowercase().contains(&self.value.to_lowercase())),
+                    Relation::Prefix => values.iter().any(|v| v.starts_with(&self.value)),
+                    _ => false,
                 }
             }
         }
@@ -282,119 +337,49 @@ impl Display for All {
     }
 }
 
-/// Case-insensitive substring match against the todo title.
-#[derive(Debug, Clone)]
-pub struct TitleFilter {
-    pub needle: String,
-}
-
-impl Filter for TitleFilter {
-    fn filter(&self, todo: &crate::todo::Todo) -> bool {
-        todo.title
-            .to_lowercase()
-            .contains(&self.needle.to_lowercase())
-    }
-
-    fn box_clone(&self) -> Box<dyn Filter> {
-        Box::new(self.clone())
-    }
-}
-
-impl Display for TitleFilter {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "title~{}", self.needle)
-    }
-}
-
-/// Matches todos whose repo-relative file path starts with `prefix`.
-///
-/// Leading `./` components are stripped from the todo's path before
-/// comparing, so a prefix of `src/auth` matches `./src/auth/login.rs`.
-#[derive(Debug, Clone)]
-pub struct PathPrefixFilter {
-    pub prefix: String,
-}
-
-impl Filter for PathPrefixFilter {
-    fn filter(&self, todo: &crate::todo::Todo) -> bool {
-        todo.location
-            .file_path
-            .as_ref()
-            .map(|p| {
-                crate::todo::normalize_ref_path(p)
-                    .to_string_lossy()
-                    .starts_with(&self.prefix)
-            })
-            .unwrap_or(false)
-    }
-
-    fn box_clone(&self) -> Box<dyn Filter> {
-        Box::new(self.clone())
-    }
-}
-
-impl Display for PathPrefixFilter {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "path~{}", self.prefix)
-    }
-}
-
-/// Matches todos whose metadata maps `key` to a value equal to `value`.
-#[derive(Debug, Clone)]
-pub struct MetadataFilter {
-    pub key: String,
-    pub value: String,
-}
-
-impl Filter for MetadataFilter {
-    fn filter(&self, todo: &crate::todo::Todo) -> bool {
-        todo.metadata
-            .get(&self.key)
-            .map(|values| values.iter().any(|v| v == &self.value))
-            .unwrap_or(false)
-    }
-
-    fn box_clone(&self) -> Box<dyn Filter> {
-        Box::new(self.clone())
-    }
-}
-
-impl Display for MetadataFilter {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}:{}", self.key, self.value)
-    }
-}
-
-/// Filter constructors for the positional-filter shorthand on
-/// `tdz todo list` (see `tdz todo list --help`).
+/// Filter constructors for the positional-filter shorthand on `tdz todo list`
 pub mod positional {
-    use super::*;
+    use super::{Filter, Property, PropertyFilter, Relation};
 
-    pub fn tag(tag: &str) -> Box<dyn Filter> {
-        Box::new(PropertyFilter {
-            property: Property::Tag,
-            relation: Relation::Equal,
-            value: tag.to_string(),
-        })
-    }
+    /// Build a filter from a positional argument, using its token shape: `+tag`, `key:value`
+    /// metadata, an existing path/prefix (or anything containing `/`), otherwise a title substring.
+    pub fn parse(token: &str) -> Box<dyn Filter> {
+        let path_like = token.contains('/') || std::path::Path::new(token).exists();
 
-    pub fn metadata(key: &str, value: &str) -> Box<dyn Filter> {
-        Box::new(MetadataFilter {
-            key: key.to_string(),
-            value: value.to_string(),
-        })
-    }
-
-    pub fn path_prefix(prefix: &str) -> Box<dyn Filter> {
-        Box::new(PathPrefixFilter {
-            prefix: prefix.to_string(),
-        })
-    }
-
-    pub fn title(needle: &str) -> Box<dyn Filter> {
-        Box::new(TitleFilter {
-            needle: needle.to_string(),
-        })
+        if let Some(name) = token.strip_prefix('+').filter(|t| !t.is_empty()) {
+            Box::new(PropertyFilter {
+                property: Property::Tag,
+                relation: Relation::Equal,
+                value: name.to_string(),
+            })
+        } else if path_like {
+            // Todo paths are repo-relative without a leading `./`.
+            Box::new(PropertyFilter {
+                property: Property::Path,
+                relation: Relation::Prefix,
+                value: token.strip_prefix("./").unwrap_or(token).to_string(),
+            })
+        } else if let Some((key, value)) = token.split_once(':') {
+            if !key.is_empty() && !value.is_empty() {
+                Box::new(PropertyFilter {
+                    property: Property::Metadata(key.to_string()),
+                    relation: Relation::Equal,
+                    value: value.to_string(),
+                })
+            } else {
+                Box::new(PropertyFilter {
+                    property: Property::Title,
+                    relation: Relation::Contains,
+                    value: token.to_string(),
+                })
+            }
+        } else {
+            Box::new(PropertyFilter {
+                property: Property::Title,
+                relation: Relation::Contains,
+                value: token.to_string(),
+            })
+        }
     }
 }
 
@@ -551,45 +536,94 @@ mod tests {
     }
 
     #[test]
-    fn test_title_filter_case_insensitive() {
-        let filter = positional::title("LOGIN");
-        assert!(filter.filter(&todo_with("Fix the login bug", None, &[])));
-        assert!(!filter.filter(&todo_with("Rework billing schema", None, &[])));
+    fn test_positional_parse_token_shapes() {
+        assert_eq!(format!("{}", positional::parse("+billing")), "tag=billing");
+        assert_eq!(
+            format!("{}", positional::parse("src/auth")),
+            "path^=src/auth"
+        );
+        assert_eq!(
+            format!("{}", positional::parse("./src/auth")),
+            "path^=src/auth"
+        );
+        assert_eq!(
+            format!("{}", positional::parse("assignee:john")),
+            "metadata:assignee=john"
+        );
+        assert_eq!(format!("{}", positional::parse("fixme")), "title~fixme");
+        // Malformed tags/metadata fall back to title substrings.
+        assert_eq!(format!("{}", positional::parse("+")), "title~+");
+        assert_eq!(format!("{}", positional::parse(":value")), "title~:value");
     }
 
     #[test]
-    fn test_path_prefix_filter_strips_leading_dot_slash() {
-        let filter = positional::path_prefix("src/auth");
+    fn test_parse_round_trip_new_properties() {
+        for def in [
+            "title~fixme",
+            "path^=src/auth",
+            "metadata:assignee=john",
+            "metadata:assignee!=john",
+            "metadata:assignee~jo",
+        ] {
+            let filter: Box<dyn Filter> = def.parse().unwrap();
+            assert_eq!(format!("{}", filter), def);
+        }
+    }
+
+    #[test]
+    fn test_path_contains_and_equality() {
+        let filter: Box<dyn Filter> = "path=src/auth/login.rs".parse().unwrap();
+        assert!(filter.filter(&todo_with("t", Some("./src/auth/login.rs"), &[])));
+
+        let filter: Box<dyn Filter> = "path~AUTH".parse().unwrap();
         assert!(filter.filter(&todo_with("t", Some("./src/auth/login.rs"), &[])));
         assert!(!filter.filter(&todo_with("t", Some("./src/billing/mod.rs"), &[])));
-    }
 
-    #[test]
-    fn test_path_prefix_filter_no_path() {
-        let filter = positional::path_prefix("src");
+        let filter: Box<dyn Filter> = "path^=src/auth".parse().unwrap();
+        assert!(filter.filter(&todo_with("t", Some("./src/auth/login.rs"), &[])));
+        assert!(!filter.filter(&todo_with("t", Some("./src/billing/mod.rs"), &[])));
+
+        // Todos without a file path never match path filters.
+        let filter: Box<dyn Filter> = "path^=src".parse().unwrap();
         assert!(!filter.filter(&todo_with("t", None, &[])));
     }
 
     #[test]
-    fn test_metadata_filter_matches_any_value() {
-        let filter = positional::metadata("assignee", "john");
+    fn test_metadata_relations() {
+        let filter: Box<dyn Filter> = "metadata:assignee=john".parse().unwrap();
         assert!(filter.filter(&todo_with("t", None, &[("assignee", "john")])));
+        // A key may hold multiple values; any match counts.
         assert!(filter.filter(&todo_with(
             "t",
             None,
             &[("assignee", "mary"), ("assignee", "john")]
         )));
-        assert!(!filter.filter(&todo_with("t", None, &[("assignee", "mary")])));
-        assert!(!filter.filter(&todo_with("t", None, &[("owner", "john")])));
+
+        let filter: Box<dyn Filter> = "metadata:assignee!=john".parse().unwrap();
+        assert!(!filter.filter(&todo_with("t", None, &[("assignee", "john")])));
+        assert!(filter.filter(&todo_with("t", None, &[("assignee", "mary")])));
+
+        let filter: Box<dyn Filter> = "metadata:assignee~OHN".parse().unwrap();
+        assert!(filter.filter(&todo_with("t", None, &[("assignee", "john")])));
+
+        // Metadata keys that are missing never match.
+        let filter: Box<dyn Filter> = "metadata:owner=john".parse().unwrap();
+        assert!(!filter.filter(&todo_with("t", None, &[("assignee", "john")])));
     }
 
     #[test]
-    fn test_positional_tag_filter() {
-        let filter = positional::tag("billing");
-        let mut todo = todo_with("t", None, &[]);
-        assert!(!filter.filter(&todo));
-        todo.tags.push("billing".to_string());
-        assert!(filter.filter(&todo));
-        assert_eq!(format!("{}", filter), "tag=billing");
+    fn test_title_prefix_and_equality() {
+        let filter: Box<dyn Filter> = "title^=Fix".parse().unwrap();
+        assert!(filter.filter(&todo_with("Fix the login bug", None, &[])));
+        assert!(!filter.filter(&todo_with("Please fix it", None, &[])));
+
+        let filter: Box<dyn Filter> = "title~LOGIN".parse().unwrap();
+        assert!(filter.filter(&todo_with("Fix the login bug", None, &[])));
+        assert!(!filter.filter(&todo_with("Rework billing schema", None, &[])));
+
+        // NOTE: filter values cannot contain spaces (see parser), so
+        // exact-match titles are limited to single tokens.
+        let filter: Box<dyn Filter> = "title=fixme".parse().unwrap();
+        assert!(filter.filter(&todo_with("fixme", None, &[])));
     }
 }

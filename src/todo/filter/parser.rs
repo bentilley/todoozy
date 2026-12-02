@@ -3,7 +3,7 @@ use super::{
 };
 use nom::{
     branch::alt,
-    bytes::complete::{is_not, tag},
+    bytes::complete::{is_not, tag, take_while1},
     character::complete::{char, space0, space1},
     combinator::{all_consuming, cut, opt, value},
     error::{context, VerboseError},
@@ -15,20 +15,31 @@ type IResult<'a, O> = nom::IResult<&'a str, O, VerboseError<&'a str>>;
 
 fn property(i: &str) -> IResult<'_, Property> {
     context(
-        "property (file, priority, tag, creation_date, completion_date)",
+        "property (file, priority, tag, creation_date, completion_date, title, path, metadata:<key>)",
         alt((
             value(Property::File, tag("file")),
             value(Property::Priority, tag("priority")),
             value(Property::Tag, tag("tag")),
             value(Property::CreationDate, tag("creation_date")),
             value(Property::CompletionDate, tag("completion_date")),
+            value(Property::Title, tag("title")),
+            value(Property::Path, tag("path")),
+            metadata_property,
         )),
     )(i)
 }
 
+/// Parse `metadata:<key>`; the key runs until a relation character or
+/// whitespace (the relation and value are parsed by `property_filter`).
+fn metadata_property(i: &str) -> IResult<'_, Property> {
+    let (i, _) = tag("metadata:")(i)?;
+    let (i, key) = cut(take_while1(|c: char| !"=!<>()~^ \t".contains(c)))(i)?;
+    Ok((i, Property::Metadata(key.to_owned())))
+}
+
 fn relation(i: &str) -> IResult<'_, Relation> {
     context(
-        "relation (=, !=, >, >=, <, <=)",
+        "relation (=, !=, >, >=, <, <=, ~, ^=)",
         alt((
             value(Relation::Equal, tag("=")),
             value(Relation::NotEqual, tag("!=")),
@@ -36,10 +47,17 @@ fn relation(i: &str) -> IResult<'_, Relation> {
             value(Relation::Greater, tag(">")),
             value(Relation::LessEqual, tag("<=")),
             value(Relation::Less, tag("<")),
+            value(Relation::Contains, tag("~")),
+            value(Relation::Prefix, tag("^=")),
         )),
     )(i)
 }
 
+// TODO Support quoted strings in filter values +parser
+//
+// Values are delimited by whitespace (see `is_not(" )")` below), so values
+// containing spaces cannot be expressed, e.g. `title=fix login bug` or
+// `path^=docs/my notes`. Recognize quoted values and strip the quotes.
 fn property_filter(i: &str) -> IResult<'_, PropertyFilter> {
     let (i, p) = context("property filter", property)(i)?;
     let (i, r) = cut(relation)(i)?;
@@ -137,6 +155,56 @@ mod tests {
         assert_eq!(relation(">="), Ok(("", Relation::GreaterEqual)));
         assert_eq!(relation("<"), Ok(("", Relation::Less)));
         assert_eq!(relation("<="), Ok(("", Relation::LessEqual)));
+        assert_eq!(relation("~"), Ok(("", Relation::Contains)));
+        assert_eq!(relation("^="), Ok(("", Relation::Prefix)));
+    }
+
+    #[test]
+    fn test_new_property_filters() {
+        assert_eq!(
+            property_filter("title~fixme"),
+            Ok((
+                "",
+                PropertyFilter {
+                    property: Property::Title,
+                    relation: Relation::Contains,
+                    value: "fixme".to_owned()
+                }
+            ))
+        );
+        assert_eq!(
+            property_filter("path^=src/auth"),
+            Ok((
+                "",
+                PropertyFilter {
+                    property: Property::Path,
+                    relation: Relation::Prefix,
+                    value: "src/auth".to_owned()
+                }
+            ))
+        );
+        assert_eq!(
+            property_filter("metadata:assignee=john"),
+            Ok((
+                "",
+                PropertyFilter {
+                    property: Property::Metadata("assignee".to_owned()),
+                    relation: Relation::Equal,
+                    value: "john".to_owned()
+                }
+            ))
+        );
+        assert_eq!(
+            property_filter("metadata:assignee!=john"),
+            Ok((
+                "",
+                PropertyFilter {
+                    property: Property::Metadata("assignee".to_owned()),
+                    relation: Relation::NotEqual,
+                    value: "john".to_owned()
+                }
+            ))
+        );
     }
 
     #[test]
@@ -507,14 +575,17 @@ mod tests {
         // Invalid property names
         assert_eq!(
             parse_expression("non").unwrap_err().to_string(),
-            "expected property (file, priority, tag, creation_date, completion_date) at 'non'"
+            "expected property (file, priority, tag, creation_date, completion_date, title, path, metadata:<key>) at 'non'"
         );
 
         // Empty or whitespace-only expressions
         assert_eq!(
             parse_expression("").unwrap_err().to_string(),
-            "expected property (file, priority, tag, creation_date, completion_date)"
+            "expected property (file, priority, tag, creation_date, completion_date, title, path, metadata:<key>)"
         );
+
+        // metadata: without a key
+        assert!(parse_expression("metadata:").is_err());
 
         // Trailing input should be rejected
         assert_eq!(
