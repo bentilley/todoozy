@@ -4,13 +4,6 @@ use super::error;
 use std::process::ExitCode;
 use todoozy::provider::{FileSystemProvider, Provider};
 
-// TODO (D) Flag todos with multiple priorities +hash-refactor
-//
-// Priority is the only single-valued token: `(A) ... (C)` silently keeps
-// the first. Tags/metadata are multi-value, so this asymmetry surprises.
-// Detection needs the parser to surface discarded priorities (currently
-// dropped during word folding) - e.g. a `TodoInfo.extras` sink.
-
 pub const USAGE: &str = r#"Validate todo structure
 
 Usage: tdz lint [OPTIONS]
@@ -21,6 +14,8 @@ Options:
     --help  Print help
 
 Checks for:
+    - Multiple priorities in one todo (`(A) ... (C)` silently keeps the
+      first; tags/metadata are multi-value, priorities are not)
     - Duplicate titles within a file (their refs collide, so commands
       degrade: get warns, mutating commands refuse)
     - Legacy `#<n>`/`&<n>` tokens (no longer parsed; they end up as title
@@ -56,6 +51,15 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     }
 
     Ok(Mode::Cli(Command::Lint(opts)))
+}
+
+/// `(A) (C)` for a todo's first + extra priorities, for lint messages.
+fn describe_priorities(first: Option<char>, extras: &[char]) -> String {
+    std::iter::once(first.unwrap_or('Z'))
+        .chain(extras.iter().copied())
+        .map(|c| format!("({})", c))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A legacy `#<n>`/`&<n>` token at the start of the title (such tokens were
@@ -150,6 +154,14 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
         std::collections::HashMap::new();
 
     for todo in todos.iter() {
+        if !todo.extra_priorities.is_empty() {
+            let all = describe_priorities(todo.priority, &todo.extra_priorities);
+            eprintln!(
+                "Multiple priorities {} at {}: {}",
+                all, todo.location, todo.title
+            );
+            issues += 1;
+        }
         if has_legacy_token(&todo.title) {
             eprintln!(
                 "Legacy ID token in title at {}: {}",
@@ -214,6 +226,13 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_describe_priorities() {
+        assert_eq!(describe_priorities(Some('A'), &['C']), "(A) (C)");
+        assert_eq!(describe_priorities(Some('A'), &[]), "(A)");
+        assert_eq!(describe_priorities(None, &['B']), "(Z) (B)");
+    }
 
     #[test]
     fn test_has_legacy_token() {

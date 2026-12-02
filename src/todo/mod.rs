@@ -71,7 +71,7 @@ impl Metadata {
 // With VCS integration providing accurate created/completed dates from git
 // history, the in-comment date fields become redundant:
 //
-//   // TODO #43 (A) 2024-08-05 Fix bug   <- 2024-08-05 is duplicating git info
+//   `// TODO #43 (A) 2024-08-05 Fix bug   <- 2024-08-05 is duplicating git info`
 //
 // Options:
 // 1. Remove date parsing entirely (breaking change)
@@ -240,6 +240,9 @@ impl Location {
 pub struct Todo {
     #[builder(default)]
     pub priority: Option<char>,
+    /// Priorities beyond the first from parsing. For reporting.
+    #[builder(default)]
+    pub extra_priorities: Vec<char>,
     #[builder(default)]
     pub completion_date: Option<chrono::DateTime<chrono::Utc>>,
     #[builder(default)]
@@ -274,6 +277,7 @@ impl Todo {
     pub fn new(info: syntax::TodoInfo, location: Location) -> Self {
         Todo {
             priority: info.priority,
+            extra_priorities: info.extra_priorities,
             completion_date: None,
             creation_date: None,
             title: info.title,

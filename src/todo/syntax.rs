@@ -147,6 +147,10 @@ pub struct TodoInfo {
     #[builder(default)]
     pub priority: Option<char>,
 
+    /// Priorities beyond the first, in source order. For reporting.
+    #[builder(default)]
+    pub extra_priorities: Vec<char>,
+
     #[builder(default)]
     pub title: String,
     #[builder(default)]
@@ -178,6 +182,7 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
 
     let mut title = String::new();
     let mut priority: Option<char> = None;
+    let mut extra_priorities: Vec<char> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
     let mut metadata = Metadata::new();
 
@@ -189,6 +194,8 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
                 Word::Priority(c) => {
                     if priority.is_none() {
                         priority = Some(c);
+                    } else {
+                        extra_priorities.push(c);
                     }
                 }
                 Word::Tag(t) => tags.push(t.to_owned()),
@@ -216,6 +223,8 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
                         Word::Priority(c) => {
                             if priority.is_none() {
                                 priority = Some(c);
+                            } else {
+                                extra_priorities.push(c);
                             }
                         }
                         Word::Tag(t) => tags.push(t.to_owned()),
@@ -241,6 +250,7 @@ pub fn todo(s: &str) -> IResult<&str, TodoInfo, Error<&str>> {
         i,
         TodoInfoBuilder::default()
             .priority(priority)
+            .extra_priorities(extra_priorities)
             .title(title.trim().to_string())
             .description(description)
             .tags(tags)
@@ -653,7 +663,7 @@ And here is some text that follows.
                     .unwrap()
             ))
         );
-        // First priority wins; backticked `(X)` is just text.
+        // First priority wins; later priorities are surfaced as extras.
         assert_eq!(
             todo("Do (A) the (C) thing `(B)`"),
             Ok((
@@ -661,6 +671,7 @@ And here is some text that follows.
                 TodoInfoBuilder::default()
                     .title("Do the thing `(B)`".to_string())
                     .priority(Some('A'))
+                    .extra_priorities(vec!['C'])
                     .build()
                     .unwrap()
             ))
@@ -915,6 +926,27 @@ This is a description with no title, it will just look like TODO\n\nblah blah bl
                     .unwrap()
             ))
         );
+    }
+
+    #[test]
+    fn test_todo_extra_priorities() {
+        // Every priority after the first is surfaced, in source order.
+        let (_, info) = todo("(A) Title (C) more (B)").unwrap();
+        assert_eq!(info.priority, Some('A'));
+        assert_eq!(info.extra_priorities, vec!['C', 'B']);
+    }
+
+    #[test]
+    fn test_todo_extra_priorities_across_title_and_description() {
+        // A priority in the description only becomes an extra if the title
+        // already had one; the title always wins.
+        let (_, info) = todo("(A) Title\n\nBody text (D) here").unwrap();
+        assert_eq!(info.priority, Some('A'));
+        assert_eq!(info.extra_priorities, vec!['D']);
+
+        let (_, info) = todo("Title\n\nBody text (D) here").unwrap();
+        assert_eq!(info.priority, Some('D'));
+        assert!(info.extra_priorities.is_empty());
     }
 
     #[test]
