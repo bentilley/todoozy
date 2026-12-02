@@ -14,6 +14,157 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// How the trace walk locates a todo's previous incarnation in a parent commit: the parent-lookup
+/// step maps `(todo, commit) -> prev_todo?`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MatchAlgorithm {
+    /// Exact title-or-line match, bounded by blame. Only reports what blame supports; the default.
+    #[default]
+    Title,
+    /// Falls back to similarity-scored matching, bounded by the commit<->parent diff, when exact
+    /// lookup dead-ends. Used for todos whose title, line, and/or path all changed in one commit.
+    Fuzzy,
+}
+
+impl std::str::FromStr for MatchAlgorithm {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "title" => Ok(MatchAlgorithm::Title),
+            "fuzzy" => Ok(MatchAlgorithm::Fuzzy),
+            other => Err(format!(
+                "unknown match algorithm '{}', expected 'title' or 'fuzzy'",
+                other
+            )),
+        }
+    }
+}
+
+/// Knobs for a trace walk: which parent-lookup algorithm to use, and
+/// whether to annotate non-obvious matches on stderr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MatchOptions {
+    pub algorithm: MatchAlgorithm,
+    pub verbose: bool,
+}
+
+impl MatchAlgorithm {
+    /// Pick the previous incarnation of `current` out of parent-side `candidates` (todos with their
+    /// `location.file_path` set).
+    ///
+    /// `Title` matches by title or line number. `Fuzzy` scores every candidate (title dominates,
+    /// then path relationship, then body) and returns the best above the threshold; near-ties are
+    /// an error rather than a guess. Non-exact fuzzy picks are annotated on stderr when `verbose`
+    /// is set, so trace output shows where blame support ends.
+    pub fn find<'a>(
+        &self,
+        current: &Todo,
+        candidates: &'a [Todo],
+        verbose: bool,
+    ) -> std::result::Result<Option<&'a Todo>, Error> {
+        match self {
+            MatchAlgorithm::Title => Ok(candidates
+                .iter()
+                .find(|t| t.title == current.title)
+                .or_else(|| {
+                    candidates
+                        .iter()
+                        .find(|t| t.location.start_line_num == current.location.start_line_num)
+                })),
+            MatchAlgorithm::Fuzzy => {
+                let mut scored: Vec<(f64, &Todo)> = candidates
+                    .iter()
+                    .map(|cand| (match_score(current, cand), cand))
+                    .filter(|(score, _)| *score >= FUZZY_MIN_SCORE)
+                    .collect();
+                scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                match scored.as_slice() {
+                    [] => Ok(None),
+                    [(score, cand)] => {
+                        Self::annotate(current, cand, *score, verbose);
+                        Ok(Some(cand))
+                    }
+                    [(best_score, best), (runner_up_score, runner_up), ..]
+                        if best_score - runner_up_score <= FUZZY_AMBIGUITY_MARGIN =>
+                    {
+                        Err(Error::Custom(format!(
+                            "ambiguous fuzzy match for '{}': '{}' ({}) and '{}' ({}) score within {:.2}",
+                            current.title,
+                            best.title,
+                            best.location,
+                            runner_up.title,
+                            runner_up.location,
+                            FUZZY_AMBIGUITY_MARGIN
+                        )))
+                    }
+                    [(score, cand), ..] => {
+                        Self::annotate(current, cand, *score, verbose);
+                        Ok(Some(cand))
+                    }
+                }
+            }
+        }
+    }
+
+    /// One-line stderr note for a fuzzy pick that isn't an exact match.
+    fn annotate(current: &Todo, cand: &Todo, score: f64, verbose: bool) {
+        if verbose && score < 1.0 {
+            eprintln!(
+                "trace: fuzzy match for '{}' -> '{}' at {} ({:.0}% confidence)",
+                current.title,
+                cand.title,
+                cand.location,
+                score * 100.0
+            );
+        }
+    }
+}
+
+/// Weight of title similarity in the fuzzy match score.
+const FUZZY_TITLE_WEIGHT: f64 = 0.6;
+/// Weight of the path relationship in the fuzzy match score.
+const FUZZY_PATH_WEIGHT: f64 = 0.25;
+/// Weight of body (description) similarity in the fuzzy match score.
+const FUZZY_BODY_WEIGHT: f64 = 0.15;
+/// Fuzzy candidates below this score are never matched.
+const FUZZY_MIN_SCORE: f64 = 0.55;
+/// Two fuzzy candidates scoring within this margin are ambiguous.
+const FUZZY_AMBIGUITY_MARGIN: f64 = 0.05;
+
+/// Similarity of `current` (as of the walked commit) to a candidate todo from a parent: title
+/// dominates, path relationship second, body last.
+fn match_score(current: &Todo, cand: &Todo) -> f64 {
+    let path_of = |t: &Todo| {
+        t.location
+            .file_path
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (current_path, cand_path) = (path_of(current), path_of(cand));
+    let path = if current_path == cand_path {
+        1.0
+    } else {
+        string_similarity(&current_path, &cand_path)
+    };
+    FUZZY_TITLE_WEIGHT * string_similarity(&current.title, &cand.title)
+        + FUZZY_PATH_WEIGHT * path
+        + FUZZY_BODY_WEIGHT
+            * string_similarity(
+                current.description.as_deref().unwrap_or(""),
+                cand.description.as_deref().unwrap_or(""),
+            )
+}
+
+/// Case-insensitive normalized Levenshtein similarity (strsim): 1.0
+/// (identical) to 0.0 (disjoint). Levenshtein treats substitutions,
+/// insertions, and deletions symmetrically, which is how todo titles
+/// drift between commits (word swaps, rewording, typos).
+fn string_similarity(a: &str, b: &str) -> f64 {
+    strsim::normalized_levenshtein(&a.to_lowercase(), &b.to_lowercase())
+}
+
 /// Metadata extracted from a commit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommitMetadata {
@@ -536,7 +687,11 @@ impl GitBackend {
         }
     }
 
-    fn get_history_for_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
+    fn get_history_for_todo(
+        &self,
+        todo: &Todo,
+        options: MatchOptions,
+    ) -> Result<Vec<(CommitMetadata, Todo)>> {
         // 1. get the file path for the todo
         let file_path = todo
             .location
@@ -578,11 +733,10 @@ impl GitBackend {
 
         // 5. get the blob for the target commit and file path and parse all todos from that blob
         //
-        // The hunk covers a contiguous run of lines starting at
-        // `hunk.final_start_line()` (HEAD's numbering) / `hunk.orig_start_line()`
-        // (the target commit's own numbering). Translate the todo's HEAD line
-        // number to the target commit's numbering by applying the same offset
-        // from the start of the hunk.
+        // The hunk covers a contiguous run of lines starting at `hunk.final_start_line()` (HEAD's
+        // numbering) / `hunk.orig_start_line()` (the target commit's own numbering). Translate the
+        // todo's HEAD line number to the target commit's numbering by applying the same offset from
+        // the start of the hunk.
         let target_line =
             hunk.orig_start_line() + (todo.location.start_line_num - hunk.final_start_line());
         let todos = self.todos_in_commit_file(&commit, &tracking_path)?;
@@ -590,8 +744,8 @@ impl GitBackend {
             .into_iter()
             .find(|t| t.location.start_line_num == target_line)
             .ok_or_else(|| {
-                // The todo may be worktree-only, or uncommitted edits may
-                // have shifted blame lines; say so plainly if so.
+                // The todo may be worktree-only, or uncommitted edits may have shifted blame lines;
+                // say so plainly if so.
                 self.explain_trace_failure(todo, &rel_path)
                     .unwrap_or_else(|| Error::Custom("todo not found in blamed commit".to_string()))
             })?;
@@ -602,91 +756,161 @@ impl GitBackend {
         loop {
             history.push((CommitMetadata::from(&commit), current.clone()));
 
-            // 6. For each parent, locate this todo (by its stable ID) in the
-            //    parent's version of the file, then re-blame the file with
-            //    that parent set as the *newest* commit to consider. The
-            //    resulting hunk for the todo's line tells us the commit that
-            //    actually last touched it before `commit` - which may be the
-            //    parent itself, or an earlier ancestor if the parent simply
-            //    inherited the line unchanged (e.g. unrelated edits elsewhere
-            //    in the file, or merge commits).
-            let mut next: Option<(Commit<'_>, PathBuf, usize)> = None;
+            // 6. For each parent, locate this todo's previous incarnation (per the match
+            //    algorithm), then re-blame the file it was found in with that parent set as the
+            //    *newest* commit to consider. The resulting hunk for the todo's line tells us the
+            //    commit that actually last touched it before `parent` - which may be the parent
+            //    itself, or an earlier ancestor if the parent simply inherited the line unchanged
+            //    (e.g. unrelated edits elsewhere in the file, or merge commits).
+            let mut next: Option<(git2::Oid, PathBuf, usize)> = None;
 
             for parent in commit.parents() {
-                let parent_todos = self.todos_in_commit_file(&parent, &tracking_path)?;
-                let parent_todo = match parent_todos.iter().find(|t| {
-                    t.title == current.title
-                        || t.location.start_line_num == current.location.start_line_num
-                }) {
-                    Some(t) => t,
-                    None => continue, // todo doesn't exist on this parent's side
-                };
+                let candidates =
+                    self.parent_candidates(&commit, &parent, &tracking_path, options.algorithm)?;
+                let parent_todo =
+                    match options
+                        .algorithm
+                        .find(&current, &candidates, options.verbose)
+                    {
+                        Ok(Some(todo)) => todo,
+                        Ok(None) => continue, // todo doesn't exist on this parent's side
+                        Err(e) => return Err(e),
+                    };
 
+                let blame_path = parent_todo
+                    .location
+                    .file_path
+                    .clone()
+                    .unwrap_or_else(|| tracking_path.clone());
                 let mut opts = BlameOptions::new();
                 opts.newest_commit(parent.id());
-                let parent_blame = self.repo.blame_file(&tracking_path, Some(&mut opts))?;
+                let parent_blame = self.repo.blame_file(&blame_path, Some(&mut opts))?;
                 let parent_hunk = parent_blame
                     .get_line(parent_todo.location.start_line_num)
                     .ok_or_else(|| {
                         Error::Custom(format!(
                             "no blame info for {}:{}",
-                            tracking_path.display(),
+                            blame_path.display(),
                             parent_todo.location.start_line_num
                         ))
                     })?;
 
-                let next_commit = self.repo.find_commit(parent_hunk.final_commit_id())?;
                 let next_path = parent_hunk
                     .path()
                     .map(Path::to_path_buf)
-                    .unwrap_or_else(|| tracking_path.clone());
-                let next_line = parent_hunk.orig_start_line();
+                    .unwrap_or_else(|| blame_path.clone());
+                // The hunk covers a contiguous run of lines; translate the
+                // todo's line within the hunk the same way step 5 does, so
+                // `next_line` is the todo's line in the blamed commit's own
+                // numbering (not merely the hunk's start line).
+                let next_line = parent_hunk.orig_start_line()
+                    + (parent_todo.location.start_line_num - parent_hunk.final_start_line());
 
-                next = Some((next_commit, next_path, next_line));
+                next = Some((parent_hunk.final_commit_id(), next_path, next_line));
                 break;
             }
 
-            // TODO (C) Add a --follow fuzzy fallback for this dead-end +trace +hash-refactor
-            //
-            // "No parent has this todo" can be wrong: if the todo's title,
-            // line, and/or path all changed in the same commit, the parent
-            // match above fails and we misidentify `commit` as the creation
-            // commit. A --follow flag should instead engage a fallback here:
-            // use the commit<->parent diff to bound the search (rename
-            // detection via diff.find_similar(), plus todos parsed from only
-            // the files the diff touches), score candidates by title/body
-            // similarity + path relationship, and continue the walk through
-            // the best candidate above a threshold. Ambiguous matches should
-            // stop and report rather than guess. Fuzzy hops must be annotated
-            // with their confidence in trace output, and the flag stays off
-            // by default so plain trace only reports what blame supports.
-            //
             // 7. If no parent has this todo, `commit` is the one that created
             //    it and we're done. Otherwise go back to 5. with the commit
             //    and line found above as the new target.
-            match next {
-                Some((next_commit, next_path, next_line)) => {
-                    let next_todos = self.todos_in_commit_file(&next_commit, &next_path)?;
-                    let mut next_todo = next_todos
-                        .into_iter()
-                        .find(|t| t.location.start_line_num == next_line)
-                        .ok_or_else(|| {
-                            Error::Custom("todo not found in blamed commit".to_string())
-                        })?;
-                    next_todo.location.file_path = Some(next_path.clone());
+            let Some((next_id, next_path, next_line)) = next else {
+                break;
+            };
+            let next_commit = self.repo.find_commit(next_id)?;
+            let next_todos = self.todos_in_commit_file(&next_commit, &next_path)?;
+            let mut next_todo = next_todos
+                .into_iter()
+                .find(|t| t.location.start_line_num == next_line)
+                .ok_or_else(|| Error::Custom("todo not found in blamed commit".to_string()))?;
+            next_todo.location.file_path = Some(next_path.clone());
 
-                    commit = next_commit;
-                    tracking_path = next_path;
-                    current = next_todo;
-                }
-                None => break,
-            }
+            commit = next_commit;
+            tracking_path = next_path;
+            current = next_todo;
         }
 
         // `history` was built newest-first (target commit -> creation commit);
         // reverse so callers see chronological order (creation first).
         // history.reverse();
         Ok(history)
+    }
+
+    /// The candidate todos a parent may carry the previous incarnation of the todo in: the walked
+    /// algorithm decides how wide the net is. All candidates get their `location.file_path` set to
+    /// the parent-side file they were parsed from.
+    fn parent_candidates(
+        &self,
+        commit: &Commit<'_>,
+        parent: &Commit<'_>,
+        tracking_path: &Path,
+        algorithm: MatchAlgorithm,
+    ) -> Result<Vec<Todo>> {
+        match algorithm {
+            MatchAlgorithm::Title => {
+                let mut todos = self.todos_in_commit_file(parent, tracking_path)?;
+                for todo in &mut todos {
+                    todo.location.file_path = Some(tracking_path.to_path_buf());
+                }
+                Ok(todos)
+            }
+            MatchAlgorithm::Fuzzy => {
+                // Bound the search by the commit<->parent diff (rename detection on). The tracked
+                // path is always included: if the commit didn't touch the todo's file, the todo
+                // lives on unchanged in the parent's version of it.
+                let mut paths = self.changed_parent_paths(commit, parent)?;
+                paths.push(tracking_path.to_path_buf());
+                paths.sort();
+                paths.dedup();
+                let mut candidates = Vec::new();
+                for path in paths {
+                    // Diff paths include files the todo parser can't handle (e.g. JSON); they can't
+                    // contain todos, so skip them.
+                    if path.get_filetype_from_name().is_none() {
+                        continue;
+                    }
+                    for mut todo in self.todos_in_commit_file(parent, &path)? {
+                        todo.location.file_path = Some(path.clone());
+                        candidates.push(todo);
+                    }
+                }
+                Ok(candidates)
+            }
+        }
+    }
+
+    /// Parent-side paths of the files changed between `parent` and
+    /// `commit`, with rename detection on (so a moved file's pre-rename
+    /// path is included).
+    fn changed_parent_paths(
+        &self,
+        commit: &Commit<'_>,
+        parent: &Commit<'_>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut diff_opts = git2::DiffOptions::new();
+        let mut diff = self.repo.diff_tree_to_tree(
+            Some(&parent.tree()?),
+            Some(&commit.tree()?),
+            Some(&mut diff_opts),
+        )?;
+        let mut find_opts = git2::DiffFindOptions::new();
+        find_opts.renames(true);
+        diff.find_similar(Some(&mut find_opts))?;
+
+        let mut paths: Vec<PathBuf> = Vec::new();
+        diff.foreach(
+            &mut |delta, _| {
+                if let Some(path) = delta.old_file().path() {
+                    paths.push(path.to_path_buf());
+                }
+                true
+            },
+            None,
+            None,
+            None,
+        )?;
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 }
 
@@ -701,8 +925,12 @@ impl VcsBackend for GitBackend {
         self.revparse_todos(oid)
     }
 
-    fn trace_todo(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
-        self.get_history_for_todo(todo)
+    fn trace_todo(
+        &self,
+        todo: &Todo,
+        options: MatchOptions,
+    ) -> Result<Vec<(CommitMetadata, Todo)>> {
+        self.get_history_for_todo(todo, options)
     }
 
     fn commit_status(&self, todo: &Todo) -> Result<CommitStatus> {
@@ -1699,6 +1927,253 @@ mod tests {
     // ====== get_history_for_todo / trace_todo tests ======
 
     #[test]
+    fn test_string_similarity() {
+        assert_eq!(string_similarity("abc", "abc"), 1.0);
+        assert_eq!(string_similarity("ABC", "abc"), 1.0);
+        assert!(string_similarity("abcd", "wxyz") < 0.01);
+        assert_eq!(string_similarity("", ""), 1.0);
+        assert_eq!(string_similarity("", "abc"), 0.0);
+        assert_eq!(string_similarity("x", "x"), 1.0);
+        assert_eq!(string_similarity("x", "y"), 0.0);
+        // Word swaps and typos score high; word order matters.
+        assert!(string_similarity("login flow", "login bug") > 0.5);
+        assert!(string_similarity("logn", "login") > 0.5);
+        assert!(string_similarity("login flow", "flow login") < 1.0);
+    }
+
+    #[test]
+    fn test_match_score_weights() {
+        let make = |title: &str, path: Option<&str>| {
+            Todo::new(
+                crate::todo::TodoInfoBuilder::default()
+                    .title(title.to_string())
+                    .build()
+                    .unwrap(),
+                Location::new(path.map(|p| p.to_string()), 1, 1),
+            )
+        };
+        // Identical title + path is a perfect match.
+        assert_eq!(
+            match_score(
+                &make("Fix bug", Some("src/a.rs")),
+                &make("Fix bug", Some("src/a.rs"))
+            ),
+            1.0
+        );
+        // Title dominates path: an identical title in another file outscores
+        // a different title in the same file.
+        let same_title_other_path = match_score(
+            &make("Fix bug", Some("src/a.rs")),
+            &make("Fix bug", Some("src/b.rs")),
+        );
+        let same_path_other_title = match_score(
+            &make("Fix bug", Some("src/a.rs")),
+            &make("Rework auth", Some("src/a.rs")),
+        );
+        assert!(same_title_other_path > same_path_other_title);
+        // Unrelated candidates sink below the threshold.
+        assert!(
+            match_score(
+                &make("Fix bug", Some("src/a.rs")),
+                &make("Rework auth", Some("src/other.rs"))
+            ) < FUZZY_MIN_SCORE
+        );
+    }
+
+    #[test]
+    fn test_trace_fuzzy_follows_title_line_and_path_change() {
+        let dir = create_test_repo();
+
+        commit_file(
+            dir.path(),
+            "src/auth.rs",
+            "// TODO Fix login bug\nfn main() {}\n",
+            "Add TODO",
+        );
+        let sha_a = head_sha(dir.path());
+
+        // One commit renames the file, retitles the todo, and shifts its
+        // line: exact (title) matching dead-ends here.
+        std::fs::remove_file(dir.path().join("src/auth.rs")).unwrap();
+        commit_file(
+            dir.path(),
+            "src/auth/flow.rs",
+            "fn helper() {}\n// TODO (B) Fix login flow\nfn main() {}\n",
+            "Rename and rework",
+        );
+
+        let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        let todos = backend.get_all_todos().expect("failed to scan");
+        let todo = get_by_title(&todos, "Fix login flow")
+            .expect("todo should exist")
+            .clone();
+
+        // Plain title matching misidentifies the edit commit as creation.
+        let title_history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace failed");
+        assert_eq!(title_history.len(), 1, "title matching should dead-end");
+
+        // Fuzzy follows through the rename.
+        let history = backend
+            .trace_todo(
+                &todo,
+                MatchOptions {
+                    algorithm: MatchAlgorithm::Fuzzy,
+                    verbose: false,
+                },
+            )
+            .expect("fuzzy trace failed");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].0.sha, head_sha(dir.path()));
+        assert_eq!(history[0].1.title, "Fix login flow");
+        assert_eq!(
+            history[1].0.sha, sha_a,
+            "oldest entry should be the creation commit"
+        );
+        assert_eq!(history[1].1.title, "Fix login bug");
+        assert_eq!(history[1].1.location.start_line_num, 1);
+        assert!(history[1]
+            .1
+            .location
+            .file_path
+            .as_deref()
+            .unwrap()
+            .ends_with("src/auth.rs"));
+    }
+
+    #[test]
+    fn test_trace_fuzzy_follows_title_and_line_change() {
+        let dir = create_test_repo();
+
+        commit_file(
+            dir.path(),
+            "src/tool.rs",
+            "// TODO Sharpen blade\nfn main() {}\n",
+            "Add TODO",
+        );
+        let sha_a = head_sha(dir.path());
+
+        // Same file, but the todo is retitled and shifts down a line in
+        // one commit: exact (title) matching dead-ends here.
+        commit_file(
+            dir.path(),
+            "src/tool.rs",
+            "fn helper() {}\n// TODO Hone the blade\nfn main() {}\n",
+            "Rework TODO",
+        );
+
+        let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        let todos = backend.get_all_todos().expect("failed to scan");
+        let todo = get_by_title(&todos, "Hone the blade")
+            .expect("todo should exist")
+            .clone();
+
+        let title_history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace failed");
+        assert_eq!(title_history.len(), 1, "title matching should dead-end");
+
+        let history = backend
+            .trace_todo(
+                &todo,
+                MatchOptions {
+                    algorithm: MatchAlgorithm::Fuzzy,
+                    verbose: false,
+                },
+            )
+            .expect("fuzzy trace failed");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].0.sha, sha_a);
+        assert_eq!(history[1].1.title, "Sharpen blade");
+        assert_eq!(history[1].1.location.start_line_num, 1);
+    }
+
+    #[test]
+    fn test_trace_fuzzy_ambiguous_candidates_error() {
+        let dir = create_test_repo();
+
+        commit_file(
+            dir.path(),
+            "a.rs",
+            "// TODO Fix bug\nfn main() {}\n// TODO Fix bug\nfn other() {}\n",
+            "Add identical todos",
+        );
+
+        // Shift both todos down and retitle them identically: two equally
+        // scored candidates in the parent.
+        commit_file(
+            dir.path(),
+            "a.rs",
+            "fn pad() {}\n// TODO Fix bugs\nfn main() {}\n// TODO Fix bugs\nfn other() {}\n",
+            "Retitle both",
+        );
+
+        let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        let todos = backend.get_all_todos().expect("failed to scan");
+        let todo = get_by_title(&todos, "Fix bugs")
+            .expect("todo should exist")
+            .clone();
+
+        let result = backend.trace_todo(
+            &todo,
+            MatchOptions {
+                algorithm: MatchAlgorithm::Fuzzy,
+                verbose: false,
+            },
+        );
+        let err = format!("{}", result.expect_err("expected ambiguity error"));
+        assert!(err.contains("ambiguous"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_trace_title_prefers_exact_title_over_line_collision() {
+        let dir = create_test_repo();
+
+        // Parent: an unrelated todo sits on line 1; the todo we trace sits
+        // further down.
+        commit_file(
+            dir.path(),
+            "a.rs",
+            "// TODO W\nfn a() {}\n// TODO Fix bug\nfn b() {}\n",
+            "Add todos",
+        );
+
+        // The commit removes the unrelated todo and moves the traced todo
+        // onto its old line. The added `(A)` priority marker changes the
+        // line content, so blame attributes the line to this commit rather
+        // than following the move back - the walk must rely on matching to
+        // find the todo's previous incarnation in the parent.
+        commit_file(
+            dir.path(),
+            "a.rs",
+            "// TODO (A) Fix bug\nfn b() {}\n",
+            "Remove W, promote Fix bug",
+        );
+
+        let backend = GitBackend::new(dir.path(), "TODO", None).expect("failed to create backend");
+        let todos = backend.get_all_todos().expect("failed to scan");
+        let todo = get_by_title(&todos, "Fix bug")
+            .expect("todo should exist")
+            .clone();
+
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace failed");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].0.sha, head_sha(dir.path()));
+        assert_eq!(history[0].1.title, "Fix bug");
+        // The line-number collision with the removed todo (W sat on line 1,
+        // earlier in the file than the true predecessor) must not hijack the
+        // trace onto W's lineage: the title-exact match wins.
+        assert_eq!(
+            history[1].1.title, "Fix bug",
+            "line collision hijacked the trace onto the removed todo"
+        );
+        assert_eq!(history[1].1.location.start_line_num, 3);
+    }
+
+    #[test]
     fn test_trace_todo_single_commit() {
         let dir = create_test_repo();
 
@@ -1716,7 +2191,9 @@ mod tests {
             .expect("todo should exist")
             .clone();
 
-        let history = backend.trace_todo(&todo).expect("trace_todo failed");
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace_todo failed");
 
         assert_eq!(history.len(), 1, "should have exactly one history entry");
         assert_eq!(history[0].0.sha, sha);
@@ -1749,7 +2226,9 @@ mod tests {
             .expect("todo should exist")
             .clone();
 
-        let history = backend.trace_todo(&todo).expect("trace_todo failed");
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace_todo failed");
 
         assert_eq!(
             history.len(),
@@ -1799,7 +2278,9 @@ mod tests {
             .clone();
         assert_eq!(todo.location.start_line_num, 2);
 
-        let history = backend.trace_todo(&todo).expect("trace_todo failed");
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace_todo failed");
 
         assert_eq!(
             history.len(),
@@ -1852,7 +2333,9 @@ mod tests {
             .clone();
         assert_eq!(todo.location.start_line_num, 2);
 
-        let history = backend.trace_todo(&todo).expect("trace_todo failed");
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace_todo failed");
 
         assert_eq!(
             history.len(),
@@ -1888,7 +2371,9 @@ mod tests {
             .expect("todo should exist")
             .clone();
 
-        let history = backend.trace_todo(&todo).expect("trace_todo failed");
+        let history = backend
+            .trace_todo(&todo, MatchOptions::default())
+            .expect("trace_todo failed");
 
         assert_eq!(
             history.len(),
@@ -1920,7 +2405,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = backend.trace_todo(&todo);
+        let result = backend.trace_todo(&todo, MatchOptions::default());
         assert!(
             matches!(result, Err(Error::Custom(_))),
             "expected Error::Custom when todo has no file path, got {:?}",

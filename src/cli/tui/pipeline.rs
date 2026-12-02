@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
-use todoozy::provider::vcs::{create_vcs_backend, CommitStatus};
+use todoozy::provider::vcs::{create_vcs_backend, CommitStatus, MatchOptions};
 use todoozy::provider::FileSystemProvider;
 use todoozy::todo::Todo;
 
@@ -115,7 +115,7 @@ pub fn start(
                         let creation = match committed {
                             Some(false) => None,
                             _ => vcs
-                                .trace_todo(&todo)
+                                .trace_todo(&todo, MatchOptions::default())
                                 .ok()
                                 .and_then(|history| history.last().map(|(meta, _)| meta.timestamp)),
                         };

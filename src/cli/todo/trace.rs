@@ -3,32 +3,47 @@ use crate::cli::args::{Command, Mode};
 use crate::cli::config;
 use crate::cli::error;
 use std::process::ExitCode;
-use todoozy::provider::vcs::CommitMetadata;
+use todoozy::provider::vcs::{CommitMetadata, MatchAlgorithm, MatchOptions};
 use todoozy::todo::Todo;
 
 pub const USAGE: &str = r#"Show the commit history of a todo
 
-Usage: tdz todo trace <ID>
+Usage: tdz todo trace [OPTIONS] <ADDRESS>
 
 Arguments:
-    <ID>    The todo ID to trace
+    <ADDRESS>    Ref prefix or path:line
 
 Options:
+    -m, --match <ALGORITHM>  How the walk matches a todo in parent commits:
+                             title (exact title/line, default) or fuzzy
+                             (similarity-scored, bounded by the commit<->parent
+                             diff; for todos whose title, line, and/or path all
+                             changed in one commit)
+    -v, --verbose            Annotate non-obvious matches on stderr (e.g. fuzzy
+                             picks with their confidence)
     --help    Print help
 "#;
 
 pub struct TodoTraceOptions {
     pub addr: todoozy::todo::address::Address,
+    pub algorithm: MatchAlgorithm,
+    pub verbose: bool,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut addr: Option<todoozy::todo::address::Address> = None;
+    let mut algorithm = MatchAlgorithm::default();
+    let mut verbose = false;
 
     while let Some(arg) = parser.next()? {
         match arg {
             Long("help") => return Ok(Mode::Help(USAGE)),
+            Long("match") | Short('m') => {
+                algorithm = parser.value()?.parse()?;
+            }
+            Long("verbose") | Short('v') => verbose = true,
             Value(val) if addr.is_none() => {
                 addr = Some(val.parse()?);
             }
@@ -39,7 +54,11 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     let addr = addr.ok_or_else(|| error::Error::from("missing ADDRESS argument"))?;
 
     Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(
-        TodoTraceOptions { addr },
+        TodoTraceOptions {
+            addr,
+            algorithm,
+            verbose,
+        },
     ))))
 }
 
@@ -57,7 +76,13 @@ pub fn trace(conf: &config::Config, opts: &TodoTraceOptions) -> error::Result<Ex
         eprintln!("Warning: {}", warning);
     }
 
-    let history = tdz.trace(&todo)?;
+    let history = tdz.trace(
+        &todo,
+        MatchOptions {
+            algorithm: opts.algorithm,
+            verbose: opts.verbose,
+        },
+    )?;
     print_raw(&todo, &history);
     Ok(ExitCode::SUCCESS)
 }

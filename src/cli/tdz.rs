@@ -1,7 +1,7 @@
 use crate::cli::config::Config;
 use crate::cli::error::Result;
 use todoozy::provider::{
-    vcs::{create_vcs_backend, CommitMetadata, VcsBackend},
+    vcs::{create_vcs_backend, CommitMetadata, MatchOptions, VcsBackend},
     FileSystemProvider, Provider,
 };
 use todoozy::todo::address::Address;
@@ -130,11 +130,11 @@ impl Tdz {
     }
 
     /// Trace a todo's history through the VCS (blame-driven).
-    pub fn trace(&self, todo: &Todo) -> Result<Vec<(CommitMetadata, Todo)>> {
+    pub fn trace(&self, todo: &Todo, options: MatchOptions) -> Result<Vec<(CommitMetadata, Todo)>> {
         let vcs = self
             .vcs
             .as_ref()
             .ok_or("todo trace requires a git repository")?;
-        Ok(vcs.trace_todo(todo)?)
+        Ok(vcs.trace_todo(todo, options)?)
     }
 }

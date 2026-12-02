@@ -1406,6 +1406,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "strsim",
  "tempfile",
  "xxhash-rust",
 ]

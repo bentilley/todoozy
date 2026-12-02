@@ -203,6 +203,7 @@ mod tests {
     use super::tag::TagCommand;
     use super::todo::{OutputFormat, TodoCommand};
     use super::*;
+    use todoozy::provider::vcs::MatchAlgorithm;
     use todoozy::todo::address::Address;
 
     #[test]
@@ -575,6 +576,70 @@ mod tests {
         } else {
             panic!("expected Ok(Cli(Todo(Trace)))");
         }
+    }
+
+    #[test]
+    fn todo_trace_with_match_fuzzy() {
+        let result = parse_args(lexopt::Parser::from_iter([
+            "tdz", "todo", "trace", "123", "--match", "fuzzy",
+        ]));
+        if let Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(opts)))) = result {
+            assert_eq!(opts.algorithm, MatchAlgorithm::Fuzzy);
+        } else {
+            panic!("expected Ok(Cli(Todo(Trace)))");
+        }
+    }
+
+    #[test]
+    fn todo_trace_match_short_flag() {
+        let result = parse_args(lexopt::Parser::from_iter([
+            "tdz", "todo", "trace", "-m", "title", "123",
+        ]));
+        if let Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(opts)))) = result {
+            assert_eq!(opts.algorithm, MatchAlgorithm::Title);
+        } else {
+            panic!("expected Ok(Cli(Todo(Trace)))");
+        }
+    }
+
+    #[test]
+    fn todo_trace_verbose_long_and_short_flags() {
+        let result = parse_args(lexopt::Parser::from_iter([
+            "tdz",
+            "todo",
+            "trace",
+            "123",
+            "--verbose",
+        ]));
+        if let Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(opts)))) = result {
+            assert!(opts.verbose);
+            assert_eq!(opts.algorithm, MatchAlgorithm::Title);
+        } else {
+            panic!("expected Ok(Cli(Todo(Trace)))");
+        }
+
+        let result = parse_args(lexopt::Parser::from_iter([
+            "tdz", "todo", "trace", "-v", "-m", "fuzzy", "123",
+        ]));
+        if let Ok(Mode::Cli(Command::Todo(TodoCommand::Trace(opts)))) = result {
+            assert!(opts.verbose);
+            assert_eq!(opts.algorithm, MatchAlgorithm::Fuzzy);
+        } else {
+            panic!("expected Ok(Cli(Todo(Trace)))");
+        }
+    }
+
+    #[test]
+    fn todo_trace_unknown_match_algorithm_returns_error() {
+        let result = parse_args(lexopt::Parser::from_iter([
+            "tdz",
+            "todo",
+            "trace",
+            "123",
+            "--match",
+            "telepathy",
+        ]));
+        assert!(result.is_err());
     }
 
     #[test]

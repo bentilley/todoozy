@@ -279,10 +279,7 @@ mod tests {
             "path^=src/auth"
         );
         // Existing single-component path.
-        assert_eq!(
-            format!("{}", filter::positional::parse("src")),
-            "path^=src"
-        );
+        assert_eq!(format!("{}", filter::positional::parse("src")), "path^=src");
     }
 
     #[test]
