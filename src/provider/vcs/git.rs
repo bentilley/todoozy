@@ -742,14 +742,28 @@ impl VcsBackend for GitBackend {
         })
     }
 
+    /// Commit the staged index contents on top of HEAD by shelling out to
+    /// the git CLI. libgit2 cannot create signatures (it has no gpg/ssh
+    /// integration), so its commit API ignores the user's signing config
+    /// (`commit.gpgsign`, `gpg.format`, `user.signingkey`); the CLI honors
+    /// all of it. Hooks are deliberately skipped to keep todo commits
+    /// mechanical.
     fn commit(&mut self, message: &str) -> Result<()> {
-        let mut index = self.repo.index()?;
-        let tree_id = index.write_tree()?;
-        let tree = self.repo.find_tree(tree_id)?;
-        let sig = self.repo.signature()?;
-        let parent = self.repo.head()?.peel_to_commit()?;
-        self.repo
-            .commit(Some("HEAD"), &sig, &sig, message, &tree, &[&parent])?;
+        let workdir = self
+            .repo
+            .workdir()
+            .ok_or_else(|| Error::Custom("repository has no workdir".to_string()))?;
+        let output = std::process::Command::new("git")
+            .args(["commit", "-m", message, "--no-verify"])
+            .current_dir(workdir)
+            .output()
+            .map_err(|e| Error::Custom(format!("failed to run git commit: {}", e)))?;
+        if !output.status.success() {
+            return Err(Error::Custom(format!(
+                "git commit failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
 
         Ok(())
     }
