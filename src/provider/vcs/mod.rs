@@ -21,12 +21,16 @@ pub use crate::todo::CommitStatus;
 /// information. Each implementation defines its own metadata type via the associated `Meta` type.
 pub trait VcsBackend: Send {
     /// Scan the entire VCS history for all TODOs
+    ///
+    /// Returned todos are stamped `CommitStatus::Committed`: anything the VCS returns is committed
+    /// by definition.
     fn get_all_todos(&self) -> Result<Todos>;
 
     /// Get all TODOs at a specific version (commit/tag/branch).
     ///
     /// Callers match refs against the result — addressing (hash prefix) and revision are
-    /// orthogonal.
+    /// orthogonal. Returned todos are stamped `CommitStatus::Committed`, as
+    /// for [`VcsBackend::get_all_todos`].
     fn get_todos_for_version(&self, version: &str) -> Result<Todos>;
 
     /// Trace the history of a TODO through the VCS.

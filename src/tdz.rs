@@ -53,8 +53,6 @@ impl Default for TdzOptions {
 pub struct Tdz {
     fs: FileSystemProvider,
     vcs: Option<Box<dyn VcsBackend>>,
-    /// Commit status per worktree file, cached for the lifetime of the Tdz.
-    status_cache: std::cell::RefCell<HashMap<PathBuf, CommitStatus>>,
     todo_token: String,
     exclude: Vec<String>,
     cwd: PathBuf,
@@ -75,7 +73,6 @@ impl Tdz {
         Ok(Self {
             fs,
             vcs,
-            status_cache: std::cell::RefCell::new(HashMap::new()),
             todo_token: options.todo_token,
             exclude: options.exclude,
             cwd,
@@ -96,15 +93,15 @@ impl Tdz {
 
     // ----- mutation -----
 
-    /// Delete a todo's comment from the worktree. Completion is recorded by version control: use
+    /// Delete a todo comment from the worktree. Completion is recorded by version control: use
     /// [`Tdz::complete`] to commit the removal.
     pub fn remove_todo(&self, todo: &Todo) -> Result<()> {
         Ok(todo.remove()?)
     }
 
     /// Complete a todo: remove its comment and commit the removal with the canonical message. Only
-    /// the todo's lines are staged; unrelated worktree changes (even in the same file) stay out of
-    /// the commit.
+    /// the todo's lines are staged: unrelated worktree changes, even in the same file, stay out
+    /// of the commit.
     pub fn complete(&mut self, todo: &Todo) -> Result<()> {
         let message = format!("docs(tdz): complete {} {}", todo.display_ref(6), todo.title);
         self.remove_todo(todo)?;
@@ -130,16 +127,13 @@ impl Tdz {
 
     /// Trace a todo's history through the VCS (blame-driven).
     pub fn trace(&self, todo: &Todo, options: MatchOptions) -> Result<Vec<(CommitMetadata, Todo)>> {
-        let vcs = self
-            .vcs
-            .as_ref()
-            .ok_or("trace requires a git repository")?;
+        let vcs = self.vcs.as_ref().ok_or("trace requires a git repository")?;
         Ok(vcs.trace_todo(todo, options)?)
     }
 
     // ----- universes -----
 
-    /// Worktree todos, with provenance set when a VCS backend is available.
+    /// Worktree todos, with commit status set when a VCS backend is available.
     fn worktree_todos(&self, addr: Option<&Address>) -> Result<Vec<Todo>> {
         let mut todos: Vec<Todo> = match addr {
             // Pushdown: a path:line address only needs one file.
@@ -151,7 +145,11 @@ impl Tdz {
                 .collect(),
             _ => self.fs.get_todos()?.into(),
         };
-        self.set_provenance(&mut todos);
+        if let Some(vcs) = self.vcs.as_ref() {
+            for todo in todos.iter_mut() {
+                todo.commit_status = vcs.commit_status(todo).ok();
+            }
+        }
         Ok(todos)
     }
 
@@ -185,11 +183,8 @@ impl Tdz {
         }
 
         // Whatever remains in history is absent from the worktree: completed todos (or todos edited
-        // by uncommitted changes). All of it is committed by definition.
-        for (_, mut todo) in unmatched {
-            todo.commit_status = Some(CommitStatus::Committed);
-            todos.push(todo);
-        }
+        // by uncommitted changes). The VCS already stamped them Committed.
+        todos.extend(unmatched.into_values());
         Ok(todos)
     }
 
@@ -199,11 +194,7 @@ impl Tdz {
             .vcs
             .as_ref()
             .ok_or("Scope::History requires a VCS repository")?;
-        let mut todos: Vec<Todo> = vcs.get_all_todos()?.into();
-        for todo in &mut todos {
-            todo.commit_status = Some(CommitStatus::Committed);
-        }
-        Ok(todos)
+        Ok(vcs.get_all_todos()?.into())
     }
 
     /// Todos as they stood at a specific version.
@@ -213,29 +204,6 @@ impl Tdz {
             .as_ref()
             .ok_or("Scope::Version requires a VCS repository")?;
         Ok(vcs.get_todos_for_version(version)?.into())
-    }
-
-    /// Stamp each worktree todo with its committed-ness relative to HEAD. Cached per file:
-    /// a `commit_status` walks the HEAD version of the file, so todos sharing a file share the
-    /// cost.
-    fn set_provenance(&self, todos: &mut [Todo]) {
-        let Some(vcs) = self.vcs.as_ref() else {
-            return;
-        };
-        for todo in todos.iter_mut() {
-            let status = todo.location.file_path.clone().map(|path| {
-                let mut cache = self.status_cache.borrow_mut();
-                match cache.get(&path) {
-                    Some(status) => *status,
-                    None => {
-                        let status = vcs.commit_status(todo).unwrap_or(CommitStatus::Dirty);
-                        cache.insert(path, status);
-                        status
-                    }
-                }
-            });
-            todo.commit_status = status;
-        }
     }
 }
 
@@ -253,9 +221,8 @@ pub type TodoKey = (PathBuf, usize);
 
 /// An event from a [`Tdz`] todo scan.
 ///
-/// Consumers only see finished todos: every todo carries its provenance ([`Todo::commit_status`])
-/// and, when it came from history or was date-hydrated from it, its dates. The stream closes after
-/// `ScanDone`. Dropping the receiver cancels the scan.
+/// Consumers only see hydrated todos: commit status, creation / completion dates. The stream closes
+/// after `ScanDone`. Dropping the receiver cancels the scan.
 #[derive(Debug)]
 pub enum StreamEvent {
     Todo(Todo),
@@ -297,33 +264,11 @@ impl Tdz {
             std::thread::spawn(move || {
                 let fs = FileSystemProvider::new(&todo_token, exclude);
                 let vcs = Arc::new(Mutex::new(create_vcs_backend(&cwd, &todo_token, None).ok()));
-                // Provenance per file: commit_status parses the HEAD version of the file, so todos
-                // sharing a file share the cost.
-                let status_cache: Arc<Mutex<HashMap<PathBuf, CommitStatus>>> =
-                    Arc::new(Mutex::new(HashMap::new()));
                 let committed: Arc<Mutex<Vec<Todo>>> = Arc::new(Mutex::new(Vec::new()));
 
                 let scan_result = fs.scan_streaming(|mut todo| {
                     let vcs = vcs.lock().unwrap();
-                    let status = vcs
-                        .as_ref()
-                        .map(|v| {
-                            let path = todo.location.file_path.clone();
-                            let mut cache = status_cache.lock().unwrap();
-                            match path.map(|p| match cache.get(&p) {
-                                Some(status) => *status,
-                                None => {
-                                    let status =
-                                        v.commit_status(&todo).unwrap_or(CommitStatus::Dirty);
-                                    cache.insert(p, status);
-                                    status
-                                }
-                            }) {
-                                Some(status) => Some(status),
-                                None => None,
-                            }
-                        })
-                        .unwrap_or(None);
+                    let status = vcs.as_ref().and_then(|v| v.commit_status(&todo).ok());
                     todo.commit_status = status;
                     drop(vcs);
 

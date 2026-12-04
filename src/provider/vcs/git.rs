@@ -11,6 +11,7 @@ use git2::{ApplyLocation, BlameOptions, Commit, Diff, DiffOptions, Oid, Reposito
 use itertools::Itertools;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -203,7 +204,16 @@ pub struct GitBackend {
     /// Optional commit-ish that limits how far back to scan. Commits before this are excluded.
     cutoff: Option<String>,
     parser: TodoParser,
-    // cache: RefCell<Cache>,
+    /// Commit status per worktree file. `commit_status` parses the HEAD
+    /// version of the file and checks its index/worktree state, so todos
+    /// sharing a file share the cost.
+    ///
+    /// Validity contract: entries hold while HEAD, the index, and the
+    /// worktree status of the file are unchanged. The backend invalidates
+    /// on its own mutations (`commit`, `stage_todo_removal`); changes made
+    /// outside the backend (e.g. `git commit` in another terminal) are
+    /// invisible until a fresh backend is created.
+    status_cache: RefCell<HashMap<PathBuf, CommitStatus>>,
 }
 
 impl GitBackend {
@@ -223,13 +233,11 @@ impl GitBackend {
             }
         })?;
 
-        // let cache = RefCell::new(Cache::open(&repo)?);
-
         Ok(GitBackend {
             repo,
             cutoff,
             parser: TodoParser::new(todo_token),
-            // cache,
+            status_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -522,21 +530,23 @@ impl GitBackend {
                 },
                 None => continue,
             };
+            // Anything the VCS returns is committed by definition.
+            let mut todo = todo;
+            todo.commit_status = Some(CommitStatus::Committed);
             todos.insert(*ref_hash, todo);
         }
 
         Ok(todos.into_values().collect::<Vec<_>>().into())
     }
 
-    /// Build a synthetic unified-diff patch that stages exactly the removal
-    /// of the TODO comment spanning `[start_line, end_line]` (1-based,
-    /// inclusive, in the worktree file as it was before removal).
+    /// Build a synthetic unified-diff patch that stages exactly the removal of the TODO comment
+    /// spanning `[start_line, end_line]` (1-based, inclusive, in the worktree file as it was before
+    /// removal).
     ///
-    /// The patch is built from the index→worktree diff: deletion lines whose
-    /// worktree position falls in the range are included verbatim, plus one
-    /// context line on each side. All other changes — unstaged WIP anywhere
-    /// in the file — are ignored, so applying the patch to the index stages
-    /// exactly the todo removal.
+    /// The patch is built from the index→worktree diff: deletion lines whose worktree position
+    /// falls in the range are included verbatim, plus one context line on each side. All other
+    /// changes — unstaged WIP anywhere in the file — are ignored, so applying the patch to the
+    /// index stages exactly the todo removal.
     fn build_todo_removal_patch(
         &self,
         diff: &Diff<'_>,
@@ -548,10 +558,9 @@ impl GitBackend {
 
         let mut num_context: u32 = 0;
         let mut num_deletions: u32 = 0;
-        // Additions seen so far in the diff. A deletion line only carries an
-        // index (old-file) line number; index number plus this shift gives
-        // its position in worktree numbering, which is what `[start_line,
-        // end_line]` uses (the todo's lines were numbered before removal).
+        // Additions seen so far in the diff. A deletion line only carries an index (old-file) line
+        // number; index number plus this shift gives its position in worktree numbering, which is
+        // what `[start_line, end_line]` uses (the todo's lines were numbered before removal).
         let mut worktree_shift: u32 = 0;
         // Old-file position where the synthetic hunk starts.
         let mut hunk_start: u32 = end_line;
@@ -610,8 +619,7 @@ impl GitBackend {
                         }
                     }
                     Context => {
-                        // Context lines already carry worktree numbering in
-                        // new_lineno.
+                        // Context lines already carry worktree numbering in new_lineno.
                         let new_lineno = line.new_lineno().unwrap();
                         if new_lineno >= start_line.saturating_sub(1) && new_lineno <= end_line + 1
                         {
@@ -638,9 +646,8 @@ impl GitBackend {
             )));
         }
 
-        // Single hunk applied to the index: the new-file start matches the
-        // old-file start because nothing before the hunk shifts line numbers
-        // in the index version.
+        // Single hunk applied to the index: the new-file start matches the old-file start because
+        // nothing before the hunk shifts line numbers in the index version.
         writeln!(
             &mut patch,
             "@@ -{0},{1} +{0},{2} @@",
@@ -656,8 +663,8 @@ impl GitBackend {
 
     /// Parse all TODOs from `rel_path` as it exists in `commit`.
     ///
-    /// Returns an empty `Vec` if the file does not exist in `commit` (e.g. it
-    /// was added later or already deleted at this point in history).
+    /// Returns an empty `Vec` if the file does not exist in `commit` (e.g. it was added later or
+    /// already deleted at this point in history).
     fn todos_in_commit_file(&self, commit: &Commit<'_>, rel_path: &Path) -> Result<Vec<Todo>> {
         let entry = match commit.tree()?.get_path(rel_path) {
             Ok(entry) => entry,
@@ -975,6 +982,10 @@ impl VcsBackend for GitBackend {
             .to_repo_relative_path(file_path)
             .unwrap_or_else(|_| file_path.clone());
 
+        if let Some(status) = self.status_cache.borrow().get(&rel_path) {
+            return Ok(*status);
+        }
+
         // Compare against HEAD. Worktree-only detection matches by title or
         // line (the same heuristic the trace walk uses for parent lookup),
         // so todos whose lines drifted with uncommitted edits still count
@@ -989,6 +1000,9 @@ impl VcsBackend for GitBackend {
             t.title == todo.title || t.location.start_line_num == todo.location.start_line_num
         });
         if !in_head {
+            self.status_cache
+                .borrow_mut()
+                .insert(rel_path, CommitStatus::WorktreeOnly);
             return Ok(CommitStatus::WorktreeOnly);
         }
 
@@ -997,11 +1011,13 @@ impl VcsBackend for GitBackend {
             // Untracked (or unreadable) paths count as dirty.
             Err(_) => true,
         };
-        Ok(if dirty {
+        let status = if dirty {
             CommitStatus::Dirty
         } else {
             CommitStatus::Committed
-        })
+        };
+        self.status_cache.borrow_mut().insert(rel_path, status);
+        Ok(status)
     }
 
     /// Commit the staged index contents on top of HEAD by shelling out to
@@ -1011,6 +1027,8 @@ impl VcsBackend for GitBackend {
     /// all of it. Hooks are deliberately skipped to keep todo commits
     /// mechanical.
     fn commit(&mut self, message: &str) -> Result<()> {
+        // A commit moves HEAD, invalidating every cached status.
+        self.status_cache.borrow_mut().clear();
         let workdir = self
             .repo
             .workdir()
@@ -1031,6 +1049,8 @@ impl VcsBackend for GitBackend {
     }
 
     fn stage_todo_removal(&mut self, todo: &Todo) -> Result<()> {
+        // Staging changes the index, invalidating every cached status.
+        self.status_cache.borrow_mut().clear();
         let file_path = todo
             .location
             .file_path

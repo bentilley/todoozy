@@ -236,10 +236,15 @@ impl Location {
     }
 }
 
-/// Whether a todo's comment is recorded in version control.
+/// How a todo relates to version control history.
+///
+/// The VCS reports status as far as its own data goes: anything it returns from history is
+/// `Committed` by definition. A fresher source (e.g. the worktree scan, which knows the
+/// worktree-vs-HEAD relation) overrides where it has better information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CommitStatus {
-    /// Present in HEAD at the same path (matched by title or line).
+    /// Recorded in the VCS. For worktree todos: present in HEAD at the same path (matched by title
+    /// or line).
     #[default]
     Committed,
     /// Present in HEAD, but the file has uncommitted changes, line numbers may not line up.
