@@ -6,6 +6,7 @@ use crate::cli::error;
 use std::io::Write;
 use std::process::ExitCode;
 use todoozy::todo::address::Address;
+use todoozy::{Scope, Tdz};
 use todoozy::todo::Todo;
 
 pub const USAGE: &str = r#"Show full details for a specific todo
@@ -62,7 +63,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCode> {
-    let tdz = crate::cli::tdz::Tdz::open(conf)?;
+    let tdz = conf.tdz()?;
 
     let Some(addr) = &opts.addr else {
         return get_interactive(&tdz, opts);
@@ -73,7 +74,12 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
         if opts.version.is_some() {
             return Err("--version is not supported for tag groups".into());
         }
-        let members = tdz.find_group(tag, opts.include_completed)?;
+        let scope = if opts.include_completed {
+            Scope::Merged
+        } else {
+            Scope::Worktree
+        };
+        let members = tdz.query(scope).addr(addr).get()?;
         if members.is_empty() {
             return Err(format!("No todos found with tag +{}", tag).into());
         }
@@ -85,11 +91,11 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
     }
 
     let matches = if let Some(ref version) = opts.version {
-        tdz.find_for_version(addr, version)?
+        tdz.query(Scope::Version(version.clone())).addr(addr).get()?
     } else if opts.include_completed {
-        tdz.find(addr)?
+        tdz.query(Scope::Merged).addr(addr).get()?
     } else {
-        tdz.find_current(addr)?
+        tdz.query(Scope::Worktree).addr(addr).get()?
     };
 
     let (todo, warning) = match address::resolve_for_read(addr, matches)? {
@@ -117,19 +123,15 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
 
 /// Bare `tdz todo get`: pick a todo interactively via fzf, then show it.
 /// For quick terminal use; the TUI remains the richer interface.
-fn get_interactive(tdz: &crate::cli::tdz::Tdz, opts: &TodoGetOptions) -> error::Result<ExitCode> {
+fn get_interactive(tdz: &Tdz, opts: &TodoGetOptions) -> error::Result<ExitCode> {
     if opts.version.is_some() {
         return Err("--version requires an ADDRESS".into());
     }
 
-    let mut todos: Vec<Todo> = if opts.include_completed {
+    let mut todos: Vec<Todo> = match tdz.query(Scope::Merged).get() {
         // Fall back to the worktree snapshot when history is unavailable.
-        match tdz.get_all_todos() {
-            Ok(all) => all.into_iter().collect(),
-            Err(_) => tdz.get_current_todos()?.into_iter().collect(),
-        }
-    } else {
-        tdz.get_current_todos()?.into_iter().collect()
+        Ok(all) => all,
+        Err(_) => tdz.query(Scope::Worktree).get()?,
     };
     if todos.is_empty() {
         return Err("No todos found".into());

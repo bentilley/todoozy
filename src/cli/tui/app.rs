@@ -2,10 +2,8 @@ use std::cell::RefCell;
 use std::io;
 use std::io::stdout;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
-use super::pipeline;
 
 use ratatui::{
     backend::Backend,
@@ -91,9 +89,6 @@ impl TodoList {
 struct TodoItem {
     todo: Rc<RefCell<Todo>>,
     status: Status,
-    /// Whether the todo is in git history yet; None while unknown (not
-    /// traced yet, or no VCS backend). False = worktree-only.
-    committed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,11 +99,7 @@ enum Status {
 
 impl TodoItem {
     fn new(status: Status, todo: Rc<RefCell<Todo>>) -> Self {
-        Self {
-            status,
-            todo,
-            committed: None,
-        }
+        Self { status, todo }
     }
 }
 
@@ -138,28 +129,25 @@ pub struct App {
     input_for: Option<InputFor>,
     message: Option<String>,
 
-    /// Background loading pipeline (see `pipeline.rs`).
-    pipeline_rx: std::sync::mpsc::Receiver<pipeline::PipelineMsg>,
-    /// Bumped on refresh; stale pipeline workers check it and wind down.
-    generation: Arc<AtomicU64>,
+    /// Background scan stream.
+    scan_rx: Receiver<todoozy::StreamEvent>,
     scanning: bool,
-    todo_token: String,
-    exclude: Vec<String>,
-    include_vcs: bool,
+    /// The scope this session scans.
+    scope: todoozy::Scope,
+    tdz: todoozy::Tdz,
 }
 
 impl App {
     pub fn new(config: Config, include_vcs: bool) -> Result<Self, Box<dyn std::error::Error>> {
-        // Kick off the background loading pipeline; the TUI is interactive
-        // immediately and todos stream in as they're found (see
-        // `pipeline.rs`). Dates for fs todos hydrate via background tracing.
-        let generation = Arc::new(AtomicU64::new(0));
-        let pipeline_rx = pipeline::start(
-            config.get_todo_token(),
-            config.exclude.clone(),
-            include_vcs,
-            Arc::clone(&generation),
-        );
+        // Kick off the background scan; the TUI is interactive immediately and finished todos
+        // stream in as they're found.
+        let tdz = config.tdz()?;
+        let scope = if include_vcs {
+            todoozy::Scope::Merged
+        } else {
+            todoozy::Scope::Worktree
+        };
+        let scan_rx = tdz.query(scope.clone()).stream()?;
 
         let todo_view: Vec<Rc<RefCell<Todo>>> = Vec::new();
 
@@ -182,12 +170,10 @@ impl App {
             input: None,
             input_for: None,
             message: Some("Scanning todos…".to_string()),
-            pipeline_rx,
-            generation,
+            scan_rx,
             scanning: true,
-            todo_token: config.get_todo_token(),
-            exclude: config.exclude.clone(),
-            include_vcs,
+            scope,
+            tdz,
         };
 
         app.todo_list = TodoList::new(app.todo_view.clone(), &app.filter, &app.sorter);
@@ -211,24 +197,19 @@ impl App {
         Ok(())
     }
 
-    /// Apply pending pipeline messages. Only membership changes rebuild
-    /// the list (preserving the selected todo): date hydration mutates the
-    /// todo in place, avoiding visible reshuffling while the sort includes
-    /// dates.
+    /// Apply pending stream events. Only membership changes rebuild the list (preserving the
+    /// selected todo).
     fn drain_pipeline(&mut self) {
-        let msgs: Vec<pipeline::PipelineMsg> = self.pipeline_rx.try_iter().collect();
-        if msgs.is_empty() {
+        let events: Vec<todoozy::StreamEvent> = self.scan_rx.try_iter().collect();
+        if events.is_empty() {
             return;
         }
         let mut membership_changed = false;
-        for msg in msgs {
-            if matches!(
-                msg,
-                pipeline::PipelineMsg::FsTodo(_) | pipeline::PipelineMsg::VcsTodos(_)
-            ) {
+        for event in events {
+            if matches!(event, todoozy::StreamEvent::Todo(_)) {
                 membership_changed = true;
             }
-            self.apply_pipeline_msg(msg);
+            self.apply_stream_event(event);
         }
         if membership_changed {
             let selected_key = self.selected_key();
@@ -237,85 +218,32 @@ impl App {
         }
     }
 
-    fn apply_pipeline_msg(&mut self, msg: pipeline::PipelineMsg) {
-        use pipeline::PipelineMsg::*;
-        match msg {
-            FsTodo(todo) => self.todo_view.push(Rc::new(RefCell::new(todo))),
-            FsScanDone => {
+    fn apply_stream_event(&mut self, event: todoozy::StreamEvent) {
+        match event {
+            todoozy::StreamEvent::Todo(todo) => {
+                self.todo_view.push(Rc::new(RefCell::new(todo)));
+            }
+            todoozy::StreamEvent::ScanDone => {
                 self.scanning = false;
                 self.message = None;
             }
-            VcsTodos(todos) => {
-                // Merge history todos (committed + completed), skipping any
-                // already found by the fs scan (the worktree version wins).
-                // Keys are normalized: fs paths are `./`-prefixed while VCS
-                // paths are repo-relative.
-                let existing: std::collections::HashSet<pipeline::TodoKey> = self
-                    .todo_view
-                    .iter()
-                    .filter_map(|cell| pipeline::todo_key(&cell.borrow()))
-                    .map(|(p, l)| (todoozy::todo::normalize_ref_path(&p), l))
-                    .collect();
-                for todo in todos {
-                    match pipeline::todo_key(&todo) {
-                        Some((p, l))
-                            if existing.contains(&(todoozy::todo::normalize_ref_path(&p), l)) =>
-                        {
-                            // The fs scan already found this todo; worktree wins.
-                            // Take the VCS dates though, in case tracing hasn't.
-                            if let Some(cell) = self.todo_view.iter().find(|cell| {
-                                pipeline::todo_key(&cell.borrow())
-                                    .map(|(cp, cl)| {
-                                        (todoozy::todo::normalize_ref_path(&cp), cl)
-                                            == (todoozy::todo::normalize_ref_path(&p), l)
-                                    })
-                                    .unwrap_or(false)
-                            }) {
-                                let mut t = cell.borrow_mut();
-                                if t.creation_date.is_none() {
-                                    t.creation_date = todo.creation_date;
-                                }
-                            }
-                        }
-                        _ => self.todo_view.push(Rc::new(RefCell::new(todo))),
-                    }
-                }
-            }
-            Traced {
-                key,
-                creation,
-                committed,
-            } => {
-                for item in &mut self.todo_list.items {
-                    if pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key) {
-                        let mut todo = item.todo.borrow_mut();
-                        if let Some(creation) = creation {
-                            if todo.creation_date.is_none() {
-                                todo.creation_date = Some(creation);
-                            }
-                        }
-                        item.committed = committed;
-                        break;
-                    }
-                }
-            }
-            Error(e) => self.message = Some(e),
+            todoozy::StreamEvent::Error(e) => self.message = Some(e),
         }
     }
 
-    fn selected_key(&self) -> Option<pipeline::TodoKey> {
+    fn selected_key(&self) -> Option<todoozy::TodoKey> {
         self.todo_list
             .selected()
-            .and_then(|item| pipeline::todo_key(&item.todo.borrow()))
+            .and_then(|item| todoozy::todo_key(&item.todo.borrow()))
     }
 
-    fn restore_selection(&mut self, key: Option<pipeline::TodoKey>) {
+    fn restore_selection(&mut self, key: Option<todoozy::TodoKey>) {
         let Some(key) = key else { return };
         if let Some(idx) = self
             .todo_list
             .items
             .iter()
-            .position(|item| pipeline::todo_key(&item.todo.borrow()).as_ref() == Some(&key))
+            .position(|item| todoozy::todo_key(&item.todo.borrow()).as_ref() == Some(&key))
         {
             self.todo_list.state.select(Some(idx));
         }
@@ -484,30 +412,27 @@ impl App {
     }
 
     fn refresh_todos(&mut self) {
-        // Abandon the current pipeline (its workers check `generation` and
-        // wind down) and rescan from scratch.
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        // Abandon the current scan and rescan from scratch.
         self.todo_view.clear();
         self.todo_list = TodoList::default();
         self.scanning = true;
-        self.message = Some("Scanning todos…".to_string());
-        self.pipeline_rx = pipeline::start(
-            self.todo_token.clone(),
-            self.exclude.clone(),
-            self.include_vcs,
-            Arc::clone(&self.generation),
-        );
+        match self.tdz.query(self.scope.clone()).stream() {
+            Ok(rx) => self.scan_rx = rx,
+            Err(e) => {
+                self.scanning = false;
+                self.message = Some(format!("Error starting scan: {}", e));
+            }
+        }
     }
 
     fn remove_selected(&mut self) {
         if let Some(todo_item) = self.todo_list.selected() {
-            let todo = todo_item.todo.borrow();
+            let todo = todo_item.todo.borrow().clone();
             let title = todo.title.clone();
             let ref_display = todo.display_ref(6);
 
-            match todo.remove() {
+            match self.tdz.remove_todo(&todo) {
                 Ok(_) => {
-                    drop(todo); // Release borrow before refresh
                     self.message = Some(format!("Removed: {} {}", ref_display, title));
                     self.refresh_todos();
                 }
@@ -626,8 +551,8 @@ impl App {
             format!("{} ", todo.borrow().display_ref(6)),
             // Worktree-only todos get a yellow ref, like the old
             // untracked styling; committed ones are green.
-            Style::new().fg(match selected.committed {
-                Some(false) => Color::Yellow,
+            Style::new().fg(match selected.todo.borrow().commit_status {
+                Some(todoozy::CommitStatus::WorktreeOnly) => Color::Yellow,
                 _ => Color::Green,
             }),
         ));
@@ -737,8 +662,8 @@ impl App {
                 ),
                 // Worktree-only todos get a yellow ref, like the old
                 // untracked styling; committed ones are green.
-                Style::new().fg(match todo_item.committed {
-                    Some(false) => Color::Yellow,
+                Style::new().fg(match todo_item.todo.borrow().commit_status {
+                    Some(todoozy::CommitStatus::WorktreeOnly) => Color::Yellow,
                     _ => Color::Green,
                 }),
             ),

@@ -63,13 +63,16 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn trace(conf: &config::Config, opts: &TodoTraceOptions) -> error::Result<ExitCode> {
-    let tdz = crate::cli::tdz::Tdz::open(conf)?;
+    let tdz = conf.tdz()?;
 
     if let todoozy::todo::address::Address::TagGroup(_) = &opts.addr {
         return Err("cannot trace a tag group; address a single todo by ref or path:line".into());
     }
 
-    let matches = tdz.find(&opts.addr)?;
+    // Resolve over the merged universe: the worktree incarnation wins for committed todos;
+    // completed todos resolve to their last history version. Either way there is a single,
+    // most-recent version to walk.
+    let matches = tdz.query(todoozy::Scope::Merged).addr(&opts.addr).get()?;
     let (todo, warning) = crate::cli::address::resolve_for_read(&opts.addr, matches)?
         .ok_or_else(|| format!("Todo '{}' not found", &opts.addr))?;
     if let Some(warning) = warning {

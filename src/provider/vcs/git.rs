@@ -670,10 +670,19 @@ impl GitBackend {
         Ok(self.parser.parse_bytes(blob.content(), file_type))
     }
 
-    /// A plain-English reason a todo cannot be traced, when the
-    /// worktree-vs-HEAD relationship explains it. Returns None when the
-    /// todo's committed state doesn't obviously explain a trace failure.
+    /// A plain-English reason a todo cannot be traced, when the worktree-vs-HEAD relationship
+    /// explains it. Returns None when the todo's committed state doesn't obviously explain a trace
+    /// failure.
     fn explain_trace_failure(&self, todo: &Todo, rel_path: &Path) -> Option<Error> {
+        // A completed todo is no longer at HEAD by definition, so the blame walk (anchored on the
+        // HEAD file) cannot follow it. That is not a worktree state to fix - say what happened
+        // instead of misreporting it as worktree-only.
+        if let Some(completion) = todo.completion_date {
+            return Some(Error::Custom(format!(
+                "todo was completed {}; blame tracing only covers todos still present at HEAD",
+                completion.format("%Y-%m-%d"),
+            )));
+        }
         match self.commit_status(todo) {
             Ok(CommitStatus::WorktreeOnly) => Some(Error::Custom(
                 "todo only exists in the worktree (not yet committed); commit it before tracing"
@@ -692,6 +701,29 @@ impl GitBackend {
         todo: &Todo,
         options: MatchOptions,
     ) -> Result<Vec<(CommitMetadata, Todo)>> {
+        // TODO (B) Reconcile the blame-walk and event-walk trace paths +vcs +refactor
+        //
+        // trace_todo (this blame walk) and revparse_todos (the event walk
+        // behind get_all_todos/get_todos_for_version) are two parallel
+        // todo-history mechanisms with inconsistent coverage:
+        //
+        // - The blame walk anchors on the todo's line in the HEAD/worktree
+        //   file, so it can only trace todos still present at HEAD. A todo
+        //   completed before HEAD has no anchor: its lines are gone, and
+        //   the failure surfaces as explain_trace_failure ("todo was
+        //   completed ...", "worktree-only", "no blame info") rather than
+        //   as the history it actually has.
+        // - The event walk knows the full lifecycle of every todo (Add ->
+        //   Update* -> Remove per ref), completed ones included, but keys
+        //   strictly on ref (path + title), so it sees a title edit as
+        //   remove+add rather than one todo evolving - which is exactly
+        //   what the blame walk's fuzzy matching exists for.
+        //
+        // Fix rather than report: a unified trace should seed from the
+        // event history (exact for completed todos) and only fall back to
+        // blame where the event chain has a gap (renames, title changes),
+        // so trace works for any todo that ever existed and both paths
+        // agree on what a todo's history is.
         // 1. get the file path for the todo
         let file_path = todo
             .location
@@ -714,11 +746,13 @@ impl GitBackend {
         let hunk = blame
             .get_line(todo.location.start_line_num)
             .ok_or_else(|| {
-                Error::Custom(format!(
-                    "no blame info for {}:{}",
-                    rel_path.display(),
-                    todo.location.start_line_num
-                ))
+                self.explain_trace_failure(todo, &rel_path).unwrap_or_else(|| {
+                    Error::Custom(format!(
+                        "no blame info for {}:{}",
+                        rel_path.display(),
+                        todo.location.start_line_num
+                    ))
+                })
             })?;
         // 4. get the commit for that hunk (target commit)
         let mut commit = self.repo.find_commit(hunk.final_commit_id())?;

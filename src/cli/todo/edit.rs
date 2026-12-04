@@ -46,11 +46,14 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn edit(conf: &config::Config, opts: &TodoEditOptions) -> error::Result<ExitCode> {
-    let tdz = crate::cli::tdz::Tdz::open(&conf)?;
+    let tdz = conf.tdz()?;
 
     // Tag groups: open all member files, cursor on the first member.
     if let todoozy::todo::address::Address::TagGroup(tag) = &opts.addr {
-        let mut members = tdz.find_group(tag, false)?;
+        let mut members = tdz
+            .query(todoozy::Scope::Worktree)
+            .addr(&opts.addr)
+            .get()?;
         if members.is_empty() {
             return Err(format!("No todos found with tag +{}", tag).into());
         }
@@ -78,7 +81,7 @@ pub fn edit(conf: &config::Config, opts: &TodoEditOptions) -> error::Result<Exit
         return Ok(ExitCode::SUCCESS);
     }
 
-    let matches = tdz.find_current(&opts.addr)?;
+    let matches = tdz.query(todoozy::Scope::Worktree).addr(&opts.addr).get()?;
     let todo = crate::cli::address::resolve_for_mutation(&opts.addr, matches)?
         .ok_or_else(|| format!("Todo '{}' not found", &opts.addr))?;
 

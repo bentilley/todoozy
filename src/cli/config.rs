@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use todoozy::todo::{filter::Filter, sort::Sorter};
+use todoozy::{Tdz, TdzOptions};
 
 const CONFIG_FILE_NAME: &str = "todoozy.json";
 
@@ -54,5 +55,14 @@ impl Config {
         self.todo_token
             .clone()
             .unwrap_or_else(|| "TODO".to_string())
+    }
+
+    /// Open a todoozy Tdz session for this configuration.
+    pub fn tdz(&self) -> Result<Tdz, todoozy::error::Error> {
+        Tdz::open(TdzOptions {
+            todo_token: self.get_todo_token(),
+            exclude: self.exclude.clone(),
+            cwd: None,
+        })
     }
 }

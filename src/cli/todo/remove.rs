@@ -8,29 +8,35 @@ use todoozy::todo::address::Address;
 
 pub const USAGE: &str = r#"Delete a todo comment from its source file
 
-Usage: tdz todo remove <ID>
+Usage: tdz todo remove|done <ADDRESS> [--commit]
 
 Arguments:
-    <ID>    The todo ID to remove
+    <ADDRESS>    The todo ref prefix (or path:line) to remove
 
 Options:
-    --help  Print help
+    --commit  Also record a "Complete todo <ref>: <title>" commit
+    --help    Print help
 
-Note: This permanently deletes the TODO comment from the source file.
+Note: This permanently deletes the TODO comment from the source file;
+version control records its completion. With --commit, only the todo's
+lines are committed - other changes in the worktree stay unstaged.
 "#;
 
 pub struct TodoRemoveOptions {
     pub addr: Address,
+    pub commit: bool,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut addr: Option<Address> = None;
+    let mut commit = false;
 
     while let Some(arg) = parser.next()? {
         match arg {
             Long("help") => return Ok(Mode::Help(USAGE)),
+            Long("commit") => commit = true,
             Value(val) if addr.is_none() => {
                 addr = Some(val.parse()?);
             }
@@ -41,19 +47,33 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     let addr = addr.ok_or_else(|| error::Error::from("missing ADDRESS argument"))?;
 
     Ok(Mode::Cli(Command::Todo(TodoCommand::Remove(
-        TodoRemoveOptions { addr },
+        TodoRemoveOptions { addr, commit },
     ))))
 }
 
 pub fn remove(conf: &config::Config, opts: &TodoRemoveOptions) -> error::Result<ExitCode> {
-    let tdz = crate::cli::tdz::Tdz::open(conf)?;
-    let matches = tdz.find_current(&opts.addr)?;
+    let mut tdz = conf.tdz()?;
+    let matches = tdz.query(todoozy::Scope::Worktree).addr(&opts.addr).get()?;
     let todo = crate::cli::address::resolve_for_mutation(&opts.addr, matches)?
         .ok_or_else(|| format!("Todo '{}' not found", &opts.addr))?;
-    todo.remove()
-        .map_err(|e| format!("Error removing todo: {}", e))?;
 
-    println!("Removed: {} {}", opts.addr, todo.title);
+    let ref_display = todo.display_ref(6);
+    let title = todo.title.clone();
+
+    if opts.commit {
+        tdz.complete(&todo)
+            .map_err(|e| format!("Error completing todo: {}", e))?;
+    } else {
+        tdz.remove_todo(&todo)
+            .map_err(|e| format!("Error removing todo: {}", e))?;
+    }
+
+    if opts.commit {
+        println!("Committed: docs(tdz): complete {} {}", ref_display, title);
+        println!("Done: {} {}", ref_display, title);
+    } else {
+        println!("Removed: {} {}", ref_display, title);
+    }
 
     Ok(ExitCode::SUCCESS)
 }

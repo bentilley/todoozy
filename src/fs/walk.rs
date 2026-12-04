@@ -37,17 +37,21 @@ impl Walk {
         }
     }
 
+    /// Run the walk, invoking `factory`'s handler per file. The handler returns whether to keep
+    /// walking: `false` quits the walk early.
     pub fn run<F, G>(self, mut factory: F)
     where
         F: FnMut() -> G + Send,
-        G: FnMut(&std::path::Path) + Send,
+        G: FnMut(&std::path::Path) -> bool + Send,
     {
         self.ignore_walk.run(move || {
             let mut handler = factory();
             Box::new(move |result| {
                 if let Ok(entry) = result {
                     if entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                        handler(entry.path());
+                        if !handler(entry.path()) {
+                            return ignore::WalkState::Quit;
+                        }
                     }
                 }
                 ignore::WalkState::Continue
@@ -84,9 +88,10 @@ mod tests {
 
         walk.run(|| {
             let visited = Arc::clone(&visited);
-            move |path: &std::path::Path| {
+            move |path: &std::path::Path| -> bool {
                 let filename = path.file_name().unwrap().to_str().unwrap().to_string();
                 visited.lock().unwrap().insert(filename);
+                true
             }
         });
 
@@ -112,9 +117,10 @@ mod tests {
 
         walk.run(|| {
             let visited = Arc::clone(&visited);
-            move |path: &std::path::Path| {
+            move |path: &std::path::Path| -> bool {
                 let filename = path.file_name().unwrap().to_str().unwrap().to_string();
                 visited.lock().unwrap().push(filename);
+                true
             }
         });
 
@@ -143,9 +149,10 @@ mod tests {
 
         walk.run(|| {
             let visited = Arc::clone(&visited);
-            move |path: &std::path::Path| {
+            move |path: &std::path::Path| -> bool {
                 let filename = path.file_name().unwrap().to_str().unwrap().to_string();
                 visited.lock().unwrap().insert(filename);
+                true
             }
         });
 
@@ -182,9 +189,10 @@ mod tests {
 
         walk.run(|| {
             let visited = Arc::clone(&visited);
-            move |path: &std::path::Path| {
+            move |path: &std::path::Path| -> bool {
                 let filename = path.file_name().unwrap().to_str().unwrap().to_string();
                 visited.lock().unwrap().insert(filename);
+                true
             }
         });
 

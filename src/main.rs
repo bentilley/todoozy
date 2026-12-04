@@ -40,7 +40,6 @@ fn run() -> Result<ExitCode, Box<dyn error::Error>> {
                 Todo(TodoCommand::List(ref opts)) => cli::todo::list(&config, opts),
                 Todo(TodoCommand::Get(ref opts)) => cli::todo::get(&config, opts),
                 Todo(TodoCommand::Edit(ref opts)) => cli::todo::edit(&config, opts),
-                Todo(TodoCommand::Done(ref opts)) => cli::todo::done(&config, opts),
                 Todo(TodoCommand::Remove(ref opts)) => cli::todo::remove(&config, opts),
                 Todo(TodoCommand::Trace(ref opts)) => cli::todo::trace(&config, opts),
                 Tag(TagCommand::List(ref opts)) => cli::tag::list(&config, opts),

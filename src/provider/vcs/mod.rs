@@ -9,23 +9,11 @@ use std::path::Path;
 pub mod error;
 pub mod git;
 
-use super::Provider;
 use crate::todo::{Todo, Todos};
 use error::Result;
 
 pub use git::{CommitMetadata, MatchAlgorithm, MatchOptions};
-
-/// Where a worktree todo stands relative to HEAD.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitStatus {
-    /// Present in HEAD at the same path (matched by title or line).
-    Committed,
-    /// Present in HEAD, but the file has uncommitted changes, so blame line numbers may not line up
-    /// with the worktree.
-    Dirty,
-    /// Only exists in the worktree (or its file is untracked) — it is not in git history yet.
-    WorktreeOnly,
-}
+pub use crate::todo::CommitStatus;
 
 /// Trait for VCS backends that can extract TODO lifecycle data.
 ///
@@ -63,12 +51,6 @@ pub trait VcsBackend: Send {
     // fn hydrate_todo(&self, todo: &mut Todo) -> Result<()>;
     // fn hydrate_todos(&self, todos: &mut [&mut Todo]) -> Result<()>;
     // fn get_most_recent_version(&self) -> Result<String>;
-}
-
-impl Provider for dyn VcsBackend {
-    fn get_todos(&self) -> super::Result<crate::todo::Todos> {
-        Ok(self.get_all_todos()?)
-    }
 }
 
 /// Create a VCS backend for the given repository path.

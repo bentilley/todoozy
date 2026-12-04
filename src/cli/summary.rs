@@ -4,7 +4,7 @@ use super::error;
 use super::todo::OutputFormat;
 use std::collections::HashMap;
 use std::process::ExitCode;
-use todoozy::provider::{FileSystemProvider, Provider};
+
 
 pub const USAGE: &str = r#"Show summary statistics for todos
 
@@ -45,8 +45,8 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn summary(conf: &config::Config, opts: &SummaryOptions) -> error::Result<ExitCode> {
-    let todos =
-        FileSystemProvider::new(&conf.get_todo_token(), conf.exclude.clone()).get_todos()?;
+    let tdz = conf.tdz()?;
+    let todos = tdz.query(todoozy::Scope::Worktree).get()?;
 
     let stats = SummaryStats::from_todos(todos.iter());
 

@@ -2,7 +2,7 @@ use super::args::Mode;
 use super::config;
 use super::error;
 use std::process::ExitCode;
-use todoozy::provider::{FileSystemProvider, Provider};
+
 
 pub const USAGE: &str = r#"Validate todo structure
 
@@ -146,8 +146,8 @@ fn fix_file(path: &std::path::Path, lines: &[usize], todo_token: &str) -> error:
 }
 
 pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode> {
-    let todo_token = conf.get_todo_token();
-    let todos = FileSystemProvider::new(&todo_token, conf.exclude.clone()).get_todos()?;
+    let tdz = conf.tdz()?;
+    let todos = tdz.query(todoozy::Scope::Worktree).get()?;
 
     let mut issues = 0;
     let mut legacy_lines: std::collections::HashMap<std::path::PathBuf, Vec<usize>> =
@@ -182,7 +182,7 @@ pub fn lint(conf: &config::Config, opts: &LintOptions) -> error::Result<ExitCode
     if opts.fix && !legacy_lines.is_empty() {
         let mut fixed = 0;
         for (path, lines) in &legacy_lines {
-            fixed += fix_file(path, lines, &todo_token)?;
+            fixed += fix_file(path, lines, &conf.get_todo_token())?;
         }
         eprintln!("Fixed {} legacy ID token(s)", fixed);
         issues -= fixed;

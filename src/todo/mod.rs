@@ -236,6 +236,18 @@ impl Location {
     }
 }
 
+/// Whether a todo's comment is recorded in version control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommitStatus {
+    /// Present in HEAD at the same path (matched by title or line).
+    #[default]
+    Committed,
+    /// Present in HEAD, but the file has uncommitted changes, line numbers may not line up.
+    Dirty,
+    /// Only exists in the worktree (or its file is untracked) — it is not in vcs history yet.
+    WorktreeOnly,
+}
+
 #[derive(Builder, Clone, Debug, Default, PartialEq)]
 pub struct Todo {
     #[builder(default)]
@@ -247,6 +259,9 @@ pub struct Todo {
     pub completion_date: Option<chrono::DateTime<chrono::Utc>>,
     #[builder(default)]
     pub creation_date: Option<chrono::DateTime<chrono::Utc>>,
+    /// Whether the todo stands in VCS history.
+    #[builder(default)]
+    pub commit_status: Option<CommitStatus>,
 
     #[builder(default)]
     pub title: String,
@@ -279,6 +294,7 @@ impl Todo {
             priority: info.priority,
             extra_priorities: info.extra_priorities,
             completion_date: None,
+            commit_status: None,
             creation_date: None,
             title: info.title,
             description: info.description,

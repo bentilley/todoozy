@@ -4,7 +4,7 @@ use crate::cli::config;
 use crate::cli::error;
 use std::collections::HashMap;
 use std::process::ExitCode;
-use todoozy::provider::{FileSystemProvider, Provider};
+
 
 pub const USAGE: &str = r#"List all tags with counts
 
@@ -102,8 +102,8 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn list(conf: &config::Config, opts: &TagListOptions) -> error::Result<ExitCode> {
-    let todos =
-        FileSystemProvider::new(&conf.get_todo_token(), conf.exclude.clone()).get_todos()?;
+    let tdz = conf.tdz()?;
+    let todos = tdz.query(todoozy::Scope::Worktree).get()?;
 
     // Collect tags with counts
     let mut tags: HashMap<String, usize> = HashMap::new();

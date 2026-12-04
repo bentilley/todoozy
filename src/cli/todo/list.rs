@@ -147,12 +147,14 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 }
 
 pub fn list(conf: &config::Config, opts: &TodoListOptions) -> error::Result<ExitCode> {
-    let tdz = crate::cli::tdz::Tdz::open(conf)?;
+    let tdz = conf.tdz()?;
 
-    let mut todos = match opts.include_completed {
-        true => tdz.get_all_todos()?,
-        false => tdz.get_current_todos()?,
+    let scope = if opts.include_completed {
+        todoozy::Scope::Merged
+    } else {
+        todoozy::Scope::Worktree
     };
+    let mut todos: todoozy::Todos = tdz.query(scope).get()?.into();
 
     // Use opts.filter if present, otherwise fall back to conf.filter
     if let Some(ref f) = opts.filter {

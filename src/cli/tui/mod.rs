@@ -1,7 +1,6 @@
 pub mod app;
 mod display;
 mod input;
-mod pipeline;
 
 use std::error;
 use std::{io, io::stdout};
