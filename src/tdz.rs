@@ -32,6 +32,32 @@ pub enum Scope {
     Version(String),
 }
 
+/// Parse Scope from CLI-style strings: `worktree`, `merged`, `history`, or `version:<rev>` — the
+/// rev after the first colon is opaque, so git rev syntax (`:0:path`, `:/text`) still works.
+impl std::str::FromStr for Scope {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "worktree" => Ok(Scope::Worktree),
+            "merged" => Ok(Scope::Merged),
+            "history" => Ok(Scope::History),
+            other => match other.split_once(':') {
+                Some(("version", rev)) if !rev.is_empty() => {
+                    Ok(Scope::Version(rev.to_string()))
+                }
+                Some(("version", "")) => {
+                    Err("empty revision after 'version:'".to_string())
+                }
+                _ => Err(format!(
+                    "unknown scope '{}', expected worktree, merged, history, or version:<rev>",
+                    other
+                )),
+            },
+        }
+    }
+}
+
 /// Options for opening a [`Tdz`].
 #[derive(Debug, Clone)]
 pub struct TdzOptions {
@@ -761,5 +787,23 @@ mod tests {
             .stream()
             .is_err());
         assert!(tdz.query(Scope::History).stream().is_err());
+    }
+
+    #[test]
+    fn test_scope_from_str() {
+        assert!(matches!("worktree".parse::<Scope>(), Ok(Scope::Worktree)));
+        assert!(matches!("merged".parse::<Scope>(), Ok(Scope::Merged)));
+        assert!(matches!("history".parse::<Scope>(), Ok(Scope::History)));
+        assert!(matches!(
+            "version:v1.2".parse::<Scope>(),
+            Ok(Scope::Version(rev)) if rev == "v1.2"
+        ));
+        // Everything after the first colon is the rev, colons included.
+        assert!(matches!(
+            "version::0:main.rs".parse::<Scope>(),
+            Ok(Scope::Version(_))
+        ));
+        assert!("version:".parse::<Scope>().is_err());
+        assert!("bogus".parse::<Scope>().is_err());
     }
 }

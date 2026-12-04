@@ -18,19 +18,17 @@ Arguments:
                  Omit to pick a todo interactively using fzf.
 
 Options:
-    -a, --all              Search VCS history if not found in filesystem
-        --version <REV>    Get todo at a specific commit/tag/branch (implies --all;
-                           not supported for +tag groups)
-        --format <FORMAT>  Output format: raw, json (default: raw)
-        --help             Print help
+    -a, --all               Shorthand for --scope merged
+        --scope <SCOPE>     Todo universe: worktree (default), merged, history, version:<rev>
+        --format <FORMAT>   Output format: raw, json (default: raw)
+        --help              Print help
 "#;
 
 pub struct TodoGetOptions {
     /// `None` opens the interactive picker (requires fzf on PATH).
     pub addr: Option<Address>,
     pub format: OutputFormat,
-    pub include_completed: bool,
-    pub version: Option<String>,
+    pub scope: todoozy::Scope,
 }
 
 pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
@@ -38,13 +36,13 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
 
     let mut addr: Option<Address> = None;
     let mut format = OutputFormat::Raw;
-    let mut include_completed = false;
-    let mut version: Option<String> = None;
+    let mut all = false;
+    let mut scope: Option<Scope> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
-            Short('a') | Long("all") => include_completed = true,
-            Long("version") => version = Some(parser.value()?.parse()?),
+            Short('a') | Long("all") => all = true,
+            Long("scope") => scope = Some(parser.value()?.parse()?),
             Long("format") => format = parser.value()?.parse()?,
             Long("help") => return Ok(Mode::Help(USAGE)),
             Value(val) if addr.is_none() => {
@@ -54,11 +52,12 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
         }
     }
 
+    let scope = crate::cli::args::resolve_scope(all, scope, Scope::Worktree);
+
     Ok(Mode::Cli(Command::Todo(TodoCommand::Get(TodoGetOptions {
         addr,
         format,
-        include_completed,
-        version,
+        scope,
     }))))
 }
 
@@ -69,17 +68,9 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
         return get_interactive(&tdz, opts);
     };
 
-    // Tag groups: merged view over the snapshot (or history with --all).
+    // Tag groups: merged group view over the selected scope.
     if let Address::TagGroup(tag) = addr {
-        if opts.version.is_some() {
-            return Err("--version is not supported for tag groups".into());
-        }
-        let scope = if opts.include_completed {
-            Scope::Merged
-        } else {
-            Scope::Worktree
-        };
-        let members = tdz.query(scope).addr(addr).get()?;
+        let members = tdz.query(opts.scope.clone()).addr(addr).get()?;
         if members.is_empty() {
             return Err(format!("No todos found with tag +{}", tag).into());
         }
@@ -90,18 +81,12 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
         return Ok(ExitCode::SUCCESS);
     }
 
-    let matches = if let Some(ref version) = opts.version {
-        tdz.query(Scope::Version(version.clone())).addr(addr).get()?
-    } else if opts.include_completed {
-        tdz.query(Scope::Merged).addr(addr).get()?
-    } else {
-        tdz.query(Scope::Worktree).addr(addr).get()?
-    };
+    let matches = tdz.query(opts.scope.clone()).addr(addr).get()?;
 
     let (todo, warning) = match address::resolve_for_read(addr, matches)? {
         Some(resolved) => resolved,
         None => {
-            let hint = if !opts.include_completed && opts.version.is_none() {
+            let hint = if opts.scope == Scope::Worktree {
                 " (try --all to search history)"
             } else {
                 ""
@@ -113,9 +98,14 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
         eprintln!("Warning: {}", warning);
     }
 
+    let version = match &opts.scope {
+        Scope::Version(rev) => Some(rev.as_str()),
+        _ => None,
+    };
+
     match opts.format {
-        OutputFormat::Raw => print_raw(&todo, opts.version.as_deref()),
-        OutputFormat::Json => print_json(&todo, opts.version.as_deref()),
+        OutputFormat::Raw => print_raw(&todo, version),
+        OutputFormat::Json => print_json(&todo, version),
     };
 
     Ok(ExitCode::SUCCESS)
@@ -124,15 +114,7 @@ pub fn get(conf: &config::Config, opts: &TodoGetOptions) -> error::Result<ExitCo
 /// Bare `tdz todo get`: pick a todo interactively via fzf, then show it.
 /// For quick terminal use; the TUI remains the richer interface.
 fn get_interactive(tdz: &Tdz, opts: &TodoGetOptions) -> error::Result<ExitCode> {
-    if opts.version.is_some() {
-        return Err("--version requires an ADDRESS".into());
-    }
-
-    let mut todos: Vec<Todo> = match tdz.query(Scope::Merged).get() {
-        // Fall back to the worktree snapshot when history is unavailable.
-        Ok(all) => all,
-        Err(_) => tdz.query(Scope::Worktree).get()?,
-    };
+    let mut todos: Vec<Todo> = tdz.query(opts.scope.clone()).get()?;
     if todos.is_empty() {
         return Err("No todos found".into());
     }
@@ -145,11 +127,20 @@ fn get_interactive(tdz: &Tdz, opts: &TodoGetOptions) -> error::Result<ExitCode> 
         None => return Ok(ExitCode::from(130)),
     };
 
+    let version = scope_version(&opts.scope);
     match opts.format {
-        OutputFormat::Raw => print_raw(&todos[index], None),
-        OutputFormat::Json => print_json(&todos[index], None),
+        OutputFormat::Raw => print_raw(&todos[index], version),
+        OutputFormat::Json => print_json(&todos[index], version),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The rev a scope is pinned to, if any — shown in output annotations.
+fn scope_version(scope: &Scope) -> Option<&str> {
+    match scope {
+        Scope::Version(rev) => Some(rev.as_str()),
+        _ => None,
+    }
 }
 
 /// Run `fzf` over `todos`; returns the index of the chosen todo, or `None`

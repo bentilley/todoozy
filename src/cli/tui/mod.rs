@@ -43,12 +43,12 @@ fn restore_terminal() -> io::Result<()> {
 
 pub fn run(
     config: crate::cli::config::Config,
-    include_vcs: bool,
+    scope: todoozy::Scope,
 ) -> Result<(), Box<dyn error::Error>> {
     init_error_hooks()?;
     let terminal = init_terminal()?;
 
-    let mut app = app::App::new(config, include_vcs)?;
+    let mut app = app::App::new(config, scope)?;
     app.run(terminal)?;
 
     restore_terminal()?;

@@ -3,8 +3,20 @@ use super::lint;
 use super::summary;
 use super::tag;
 use super::todo;
+use todoozy::Scope;
 use todoozy::todo::filter;
 use todoozy::todo::sort;
+
+/// Resolve the effective scope for read commands.
+///
+/// Parsing lives on `Scope: FromStr`; errors surface at flag-parse time, so this is infallible.
+pub fn resolve_scope(all: bool, scope: Option<Scope>, default: Scope) -> Scope {
+    match scope {
+        Some(scope) => scope,
+        None if all => Scope::Merged,
+        None => default,
+    }
+}
 
 //TODO (E) Should some of the cli commands take file paths
 //
@@ -122,8 +134,9 @@ pub struct TuiOptions {
     pub exclude: Vec<String>,
     pub filter: Override<Box<dyn filter::Filter>>,
     pub sorter: Override<Box<dyn sort::Sorter>>,
-    /// Also scan VCS history (includes completed todos, with dates).
+    /// Shorthand for `--scope merged`
     pub all: bool,
+    pub scope: Option<Scope>,
 }
 
 impl TuiOptions {
@@ -133,6 +146,16 @@ impl TuiOptions {
             filter: Override::NotSet,
             sorter: Override::NotSet,
             all: false,
+            scope: None,
+        }
+    }
+
+    /// The scope the TUI should run under. The TUI streams worktree and merged scopes only; history
+    /// and version:<rev> don't stream.
+    pub fn resolved_scope(&self) -> error::Result<Scope> {
+        match resolve_scope(self.all, self.scope.clone(), Scope::Worktree) {
+            scope @ (Scope::Worktree | Scope::Merged) => Ok(scope),
+            _ => Err("the TUI supports --scope worktree and merged only".into()),
         }
     }
 
@@ -164,6 +187,7 @@ fn parse_tui_args(mut parser: lexopt::Parser) -> error::Result<Mode> {
             // Unsure if we need exclude atm, now that the todo comment parsing logic is tighter.
             // Needs more data from use in the field!
             Short('a') | Long("all") => args.all = true,
+            Long("scope") => args.scope = Some(parser.value()?.parse()?),
             Short('E') | Long("exclude") => {
                 let e: String = parser.value()?.parse()?;
                 args.exclude
@@ -745,5 +769,21 @@ mod tests {
         } else {
             panic!("expected Ok(Cli(Tag(List)))");
         }
+    }
+
+    #[test]
+    fn test_resolve_scope_precedence() {
+        // Explicit --scope outranks the -a/--all shorthand, which outranks
+        // the command's default.
+        assert!(matches!(resolve_scope(false, None, Scope::Worktree), Scope::Worktree));
+        assert!(matches!(resolve_scope(true, None, Scope::Worktree), Scope::Merged));
+        assert!(matches!(
+            resolve_scope(true, Some(Scope::Worktree), Scope::Merged),
+            Scope::Worktree
+        ));
+        assert!(matches!(
+            resolve_scope(false, Some(Scope::History), Scope::Worktree),
+            Scope::History
+        ));
     }
 }

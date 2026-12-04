@@ -11,7 +11,8 @@ pub const USAGE: &str = r#"List todos in compact table format
 Usage: tdz todo list [OPTIONS]
 
 Options:
-    -a, --all               Include completed todos from history
+    -a, --all               Shorthand for --scope merged
+    --scope <SCOPE>         Todo universe: worktree (default), merged, history, version:<rev>
     -n, --limit <N>         Limit number of results
     -f, --filter <FILTER>   Filter which todos to display
     -s, --sort <SORT>       How to sort the todos
@@ -64,7 +65,7 @@ Example: tdz todo list +billing src/auth fix
 "#;
 
 pub struct TodoListOptions {
-    pub include_completed: bool,
+    pub scope: todoozy::Scope,
     pub limit: Option<usize>,
     pub format: OutputFormat,
     pub filter: Option<Box<dyn filter::Filter>>,
@@ -74,7 +75,7 @@ pub struct TodoListOptions {
 impl Default for TodoListOptions {
     fn default() -> Self {
         Self {
-            include_completed: false,
+            scope: todoozy::Scope::Worktree,
             limit: None,
             format: OutputFormat::Raw,
             filter: None,
@@ -117,11 +118,14 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut opts = TodoListOptions::default();
+    let mut all = false;
+    let mut scope: Option<todoozy::Scope> = None;
     let mut positionals: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
         match arg {
-            Short('a') | Long("all") => opts.include_completed = true,
+            Short('a') | Long("all") => all = true,
+            Long("scope") => scope = Some(parser.value()?.parse()?),
             Short('f') | Long("filter") => opts.filter = Some(parser.value()?.parse()?),
             Long("format") => opts.format = parser.value()?.parse()?,
             Short('n') | Long("limit") => opts.limit = Some(parser.value()?.parse()?),
@@ -143,18 +147,15 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
         opts.filter = Some(Box::new(filter::Conjunction { filters }));
     }
 
+    opts.scope = crate::cli::args::resolve_scope(all, scope, todoozy::Scope::Worktree);
+
     Ok(Mode::Cli(Command::Todo(TodoCommand::List(opts))))
 }
 
 pub fn list(conf: &config::Config, opts: &TodoListOptions) -> error::Result<ExitCode> {
     let tdz = conf.tdz()?;
 
-    let scope = if opts.include_completed {
-        todoozy::Scope::Merged
-    } else {
-        todoozy::Scope::Worktree
-    };
-    let mut todos: todoozy::Todos = tdz.query(scope).get()?.into();
+    let mut todos: todoozy::Todos = tdz.query(opts.scope.clone()).get()?.into();
 
     // Use opts.filter if present, otherwise fall back to conf.filter
     if let Some(ref f) = opts.filter {

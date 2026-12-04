@@ -11,18 +11,22 @@ pub const USAGE: &str = r#"Show summary statistics for todos
 Usage: tdz summary [OPTIONS]
 
 Options:
-    --format <FORMAT>   Output format: raw, json (default: raw)
-    --help              Print help
+    -a, --all          Shorthand for --scope merged
+    --scope <SCOPE>    Todo universe: worktree (default), merged, history, version:<rev>
+    --format <FORMAT>  Output format: raw, json (default: raw)
+    --help             Print help
 "#;
 
 pub struct SummaryOptions {
     pub format: OutputFormat,
+    pub scope: todoozy::Scope,
 }
 
 impl Default for SummaryOptions {
     fn default() -> Self {
         Self {
             format: OutputFormat::Raw,
+            scope: todoozy::Scope::Worktree,
         }
     }
 }
@@ -32,21 +36,27 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut opts = SummaryOptions::default();
+    let mut all = false;
+    let mut scope: Option<todoozy::Scope> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
+            Short('a') | Long("all") => all = true,
+            Long("scope") => scope = Some(parser.value()?.parse()?),
             Long("format") => opts.format = parser.value()?.parse()?,
             Long("help") => return Ok(Mode::Help(USAGE)),
             _ => return Err(arg.unexpected().into()),
         }
     }
 
+    opts.scope = crate::cli::args::resolve_scope(all, scope, todoozy::Scope::Worktree);
+
     Ok(Mode::Cli(Command::Summary(opts)))
 }
 
 pub fn summary(conf: &config::Config, opts: &SummaryOptions) -> error::Result<ExitCode> {
     let tdz = conf.tdz()?;
-    let todos = tdz.query(todoozy::Scope::Worktree).get()?;
+    let todos = tdz.query(opts.scope.clone()).get()?;
 
     let stats = SummaryStats::from_todos(todos.iter());
 

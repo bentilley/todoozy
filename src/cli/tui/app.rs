@@ -138,15 +138,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config, include_vcs: bool) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(config: Config, scope: todoozy::Scope) -> Result<Self, Box<dyn std::error::Error>> {
         // Kick off the background scan; the TUI is interactive immediately and finished todos
         // stream in as they're found.
         let tdz = config.tdz()?;
-        let scope = if include_vcs {
-            todoozy::Scope::Merged
-        } else {
-            todoozy::Scope::Worktree
-        };
         let scan_rx = tdz.query(scope.clone()).stream()?;
 
         let todo_view: Vec<Rc<RefCell<Todo>>> = Vec::new();

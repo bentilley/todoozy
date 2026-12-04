@@ -48,7 +48,7 @@ fn run() -> Result<ExitCode, Box<dyn error::Error>> {
         Ok(TUI(mut args)) => {
             let mut config = cli::config::Config::load_config()?;
             args.apply(&mut config);
-            cli::tui::run(config, args.all)?;
+            cli::tui::run(config, args.resolved_scope()?)?;
             Ok(ExitCode::SUCCESS)
         }
         Err(e) => Err(e),

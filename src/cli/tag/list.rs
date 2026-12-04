@@ -11,13 +11,16 @@ pub const USAGE: &str = r#"List all tags with counts
 Usage: tdz tag list [OPTIONS]
 
 Options:
-    -n, --limit <N>       Limit number of results
-    -s, --sort <SORT>     Sort order: name, count (default: name)
-    --format <FORMAT>     Output format: raw, json (default: raw)
-    --help                Print help
+    -a, --all           Shorthand for --scope merged
+    --scope <SCOPE>     Todo universe: worktree (default), merged, history, version:<rev>
+    -n, --limit <N>     Limit number of results
+    -s, --sort <SORT>   Sort order: name, count (default: name)
+    --format <FORMAT>   Output format: raw, json (default: raw)
+    --help              Print help
 "#;
 
 pub struct TagListOptions {
+    pub scope: todoozy::Scope,
     pub limit: Option<usize>,
     pub format: OutputFormat,
     pub sort: SortOrder,
@@ -26,6 +29,7 @@ pub struct TagListOptions {
 impl Default for TagListOptions {
     fn default() -> Self {
         Self {
+            scope: todoozy::Scope::Worktree,
             limit: None,
             format: OutputFormat::Raw,
             sort: SortOrder::Name,
@@ -87,9 +91,13 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     use lexopt::prelude::*;
 
     let mut opts = TagListOptions::default();
+    let mut all = false;
+    let mut scope: Option<todoozy::Scope> = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
+            Short('a') | Long("all") => all = true,
+            Long("scope") => scope = Some(parser.value()?.parse()?),
             Long("format") => opts.format = parser.value()?.parse()?,
             Short('n') | Long("limit") => opts.limit = Some(parser.value()?.parse()?),
             Short('s') | Long("sort") => opts.sort = parser.value()?.parse()?,
@@ -98,12 +106,14 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
         }
     }
 
+    opts.scope = crate::cli::args::resolve_scope(all, scope, todoozy::Scope::Worktree);
+
     Ok(Mode::Cli(Command::Tag(TagCommand::List(opts))))
 }
 
 pub fn list(conf: &config::Config, opts: &TagListOptions) -> error::Result<ExitCode> {
     let tdz = conf.tdz()?;
-    let todos = tdz.query(todoozy::Scope::Worktree).get()?;
+    let todos = tdz.query(opts.scope.clone()).get()?;
 
     // Collect tags with counts
     let mut tags: HashMap<String, usize> = HashMap::new();
