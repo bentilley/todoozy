@@ -77,7 +77,7 @@ Usage: tdz [OPTIONS] [COMMAND]
 Commands:
     lint      Validate todo structure
     summary   Show summary statistics
-    todo      Manage todos (list, get, add, edit, remove)
+    todo      Manage todos (list, get, edit, remove)
     tag       Manage tags
 
 Options:
