@@ -787,3 +787,25 @@ mod tests {
         ));
     }
 }
+
+// TODO (C) Implement `tdz metadata set` and `tdz metadata remove` commands +cli +project
+//
+// Top-level metadata mutation commands, mirroring the tdz tag family:
+//
+//   tdz metadata set <ADDRESS> <KEY>:<VALUE> [--commit]
+//   tdz metadata remove <ADDRESS> <KEY> [--commit]
+//
+// Semantics:
+// - `set` replaces every value stored under KEY with VALUE. Metadata is
+//   multi-valued internally; an append variant can come later if needed.
+// - `remove` deletes every value stored under KEY (no-op if absent).
+// - Same machinery and constraints as the tdz tag add/remove commands: see
+//   the TODO "Implement tdz tag add and tdz tag remove commands" in
+//   src/cli/tag/mod.rs (comment edit via Tdz::edit_todo, synthetic patch,
+//   --commit message convention `docs(tdz): set <ref> <key>:"<value>"`,
+//   idempotent no-ops, group addressing).
+// - Depends on quoted metadata values in the comment word grammar: see the
+//   TODO "Support quoted metadata values in the comment word grammar" in
+//   src/todo/syntax.rs - without it, values containing spaces cannot be
+//   written to a comment (`closed:"no longer needed"` splits at the space).
+// - Ref safety: metadata never feeds a todo's ref (path + title).

@@ -96,6 +96,28 @@ fn plain(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
     Ok((i, Word::Plain(p)))
 }
 
+// TODO (C) Support quoted metadata values in the comment word grammar +parser +project
+//
+// Metadata values currently end at the first whitespace (`non_whitespace`
+// below), so a value containing spaces cannot be written to a comment:
+// `closed:"no longer needed"` parses as metadata `closed:"no` and leaks
+// `needed"` into the title text. This blocks recording closure reasons on
+// todo comments (see the closed-with-comment workflows built on the tdz
+// tag/metadata commands - their TODOs are in src/cli/tag/mod.rs,
+// src/cli/args.rs, and src/cli/todo/remove.rs).
+//
+// In `metadata()` below: when the value begins with a double quote, scan to
+// the closing quote and use its contents as the value. Bare values keep the
+// current whitespace-terminated behaviour. No escape handling: a quoted
+// value cannot contain '"'. Backticks remain the separate literal-escape
+// mechanism (raw_string) and are unaffected.
+//
+// Ref safety: metadata never feeds a todo's ref (path + title), so this
+// cannot change any existing todo's ref.
+//
+// Related: quoted *filter* values are tracked separately - see the TODO
+// "Support quoted strings in filter values" in src/todo/filter/parser.rs.
+
 fn word(i: &str) -> IResult<&str, Word<'_>, Error<&str>> {
     alt((raw_string, todo_tag, priority_word, metadata, plain))(i)
 }

@@ -117,6 +117,40 @@ impl Tdz {
         }
     }
 
+    // TODO (B) Generalize comment editing: `Tdz::edit_todo` and `GitBackend::stage_todo_edit` 
+    //
+    // +lib +vcs +project
+    //
+    // Prerequisite for the tdz tag/metadata mutation commands (see the TODOs in
+    // src/cli/tag/mod.rs and src/cli/args.rs) and `tdz todo remove --with-*`.
+    // Today the only supported comment mutation is removal:
+    //
+    // - `Todo::remove()` deletes the todo's comment lines from the worktree file.
+    // - `GitBackend::stage_todo_removal` builds a synthetic patch (from the
+    //   index->worktree diff) that stages exactly the removal of the lines spanning
+    //   [start_line, end_line], leaving unrelated changes unstaged.
+    //
+    // Add the general form:
+    //
+    // - `Tdz::edit_todo(&mut self, todo: &Todo, new_text: &str) -> Result<()>`:
+    //   replace the todo's comment lines in the worktree file with `new_text`
+    //   (typically the same comment with tags/metadata added or removed on the
+    //   header line). Mirrors `remove_todo`.
+    // - `GitBackend::stage_todo_edit`: same synthetic-patch machinery as
+    //   stage_todo_removal, but the patch replaces the comment lines instead of
+    //   deleting them: old lines removed, new lines added in place.
+    //
+    // Constraints that must hold:
+    // - Ref stability: a todo's ref is xxh64(repo-relative path + title). Only
+    //   tags, metadata, and description may change - the title and file path
+    //   must be untouched, or the ref changes and history tracking loses the todo.
+    // - Refuse when unrelated changes are already staged, as stage_todo_removal
+    //   already does.
+    // - Callers commit with the convention `docs(tdz): <verb> <ref> <detail>`
+    //   (see Tdz::complete), e.g. `docs(tdz): tag a3b8cf +done`.
+    //
+    // Consumers: tdz tag add/remove, tdz metadata set/remove, tdz todo remove
+    // --with-tag/--with-metadata.
     // ----- mutation -----
 
     /// Delete a todo comment from the worktree. Completion is recorded by version control: use

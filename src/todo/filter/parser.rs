@@ -53,11 +53,20 @@ fn relation(i: &str) -> IResult<'_, Relation> {
     )(i)
 }
 
-// TODO Support quoted strings in filter values +parser
+// TODO (D) Support quoted strings in filter values +parser +project
 //
 // Values are delimited by whitespace (see `is_not(" )")` below), so values
 // containing spaces cannot be expressed, e.g. `title=fix login bug` or
 // `path^=docs/my notes`. Recognize quoted values and strip the quotes.
+//
+// This gates filtering on multi-word metadata values: once the tdz
+// tag/metadata commands land (see their TODOs in src/cli/tag/mod.rs and
+// src/cli/args.rs), users can record closure reasons like
+// `closed:"no longer needed"` on todo comments, but `closed~"no longer"
+// is not expressible until this is done. Double-quoted values only, no
+// escape handling, to match the comment word grammar (see the TODO
+// "Support quoted metadata values in the comment word grammar" in
+// src/todo/syntax.rs).
 fn property_filter(i: &str) -> IResult<'_, PropertyFilter> {
     let (i, p) = context("property filter", property)(i)?;
     let (i, r) = cut(relation)(i)?;

@@ -51,6 +51,33 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> error::Result<Mode> {
     ))))
 }
 
+// TODO (C) Support --with-tag / --with-metadata on `tdz todo remove` +cli +project
+//
+// Sugar for the close-then-remove workflow: record a tag or reason on the
+// todo, commit it, then delete the comment and commit that. The reason
+// stays discoverable afterwards via `tdz todo get <ref> --all`.
+//
+//   tdz todo remove <ADDRESS> --commit --with-metadata closed:"no longer needed"
+//   tdz todo remove <ADDRESS> --commit --with-tag done
+//
+// Semantics:
+// - Requires --commit. Without it, the edit and the removal collapse into
+//   one worktree state and no commit ever records the close event - error
+//   if --with-* is passed without --commit.
+// - Two commits, in order: (1) the comment edit staged as a synthetic
+//   patch and committed as `docs(tdz): set <ref> closed:"..."` or
+//   `docs(tdz): tag <ref> +<tag>`; (2) the existing complete flow -
+//   comment removed, `docs(tdz): complete <ref> <title>`. A single
+//   commit would erase the close event from history.
+// - Metadata keys and tags are user-chosen: tdz reserves nothing.
+//   Closed-with-comment workflows are composed from the generic tdz
+//   tag/metadata commands (see their TODOs in src/cli/tag/mod.rs and
+//   src/cli/args.rs).
+//
+// Depends on the comment-edit primitives: see the TODO "Generalize
+// comment editing: Tdz::edit_todo and GitBackend::stage_todo_edit" in
+// src/tdz.rs.
+
 pub fn remove(conf: &config::Config, opts: &TodoRemoveOptions) -> error::Result<ExitCode> {
     let mut tdz = conf.tdz()?;
     let matches = tdz.query(todoozy::Scope::Worktree).addr(&opts.addr).get()?;
